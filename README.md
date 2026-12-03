@@ -52,7 +52,7 @@ AngleDrop/
 ├── docs/algorithm_flow.md       算法流程图（Mermaid）
 │
 ├── AngleDrop/                   ★ 发布目录（成品）
-│   ├── AngleDrop.exe                单文件主程序（77.8 MB，已编译好，不需要 Python）
+│   ├── AngleDrop.exe                单文件主程序（77.8 MB；体积超限不入 git，请从 Releases 下载）
 │   ├── extensions/                  软件扩展（可选，删掉也能跑）
 │   └── 使用说明.txt                 给最终用户看的说明
 │
@@ -82,9 +82,8 @@ AngleDrop/
 
 ### 直接用成品（不装 Python）
 
-```
-双击 AngleDrop\AngleDrop.exe
-```
+下载 **[AngleDrop.exe](https://github.com/8cheh/AngleDrop/releases/download/v1.1.0/AngleDrop.exe)**（77.8 MB）后双击运行；或用 `build.bat` 自己打包（见下）。
+
 Windows 64 位即可，无需 Python、无需联网、无需管理员权限。首次启动约 3–6 秒（带启动画面）。
 
 ### 从源码运行
