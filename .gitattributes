@@ -1,0 +1,5 @@
+# 二进制/大文件按原样存取，不做行尾转换
+*.exe   binary
+*.ico   binary
+*.png   binary
+*.jpg   binary

@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AngleDrop · 接触角测量工作台</title>
+<link rel="stylesheet" href="/webui/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">
+      <svg viewBox="0 0 48 48" aria-hidden="true">
+        <defs>
+          <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#38bdf8"/>
+            <stop offset="100%" stop-color="#6366f1"/>
+          </linearGradient>
+        </defs>
+        <path d="M24 6C24 6 10 22.5 10 31.5A14 14 0 0 0 38 31.5C38 22.5 24 6 24 6Z"
+              fill="url(#lg)" opacity=".95"/>
+        <rect x="6" y="39" width="36" height="3" rx="1.5" fill="#475569"/>
+      </svg>
+    </div>
+    <div class="brand-text">
+      <h1>AngleDrop</h1>
+      <p>接触角测量工作台 · 超分 → 基线/分界线 → 轮廓拟合 → 输出</p>
+    </div>
+  </div>
+
+  <nav class="flowbar" id="flowbar">
+    <span class="flow-step" data-step="1"><b>1</b>超分 / 预处理</span>
+    <i>›</i>
+    <span class="flow-step" data-step="2"><b>2</b>基线识别</span>
+    <i>›</i>
+    <span class="flow-step" data-step="3"><b>3</b>接触线 / 分界线</span>
+    <i>›</i>
+    <span class="flow-step" data-step="4"><b>4</b>轮廓拟合 + 输出</span>
+  </nav>
+
+  <div class="top-actions">
+    <span class="chip" id="engineChip" title="当前超分引擎">检测中…</span>
+    <button class="btn ghost" id="btnBatch">批量 CSV</button>
+    <button class="btn ghost danger" id="btnClear">清空</button>
+  </div>
+</header>
+
+<main>
+  <!-- ============ 侧栏 ============ -->
+  <aside class="sidebar">
+
+    <section class="card">
+      <h2><span class="dot s1"></span>1 · 上传图像</h2>
+      <div class="dropzone" id="dropzone">
+        <svg viewBox="0 0 24 24" class="up-ico"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"
+          fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <p><b>点击选择</b> 或拖拽图片到此处</p>
+        <small>支持 PNG / JPG / BMP / TIF，可多选</small>
+        <input type="file" id="fileInput" accept="image/*" multiple>
+      </div>
+      <ul class="imglist" id="imglist"></ul>
+    </section>
+
+    <section class="card">
+      <h2 class="plain">分析参数</h2>
+
+      <div class="group s1">
+        <div class="group-head"><span class="dot s1"></span>超分辨率（可选）</div>
+        <label class="switch">
+          <input type="checkbox" id="use_sr">
+          <span>启用超分</span>
+        </label>
+        <div class="row">
+          <label>放大倍数</label>
+          <select id="sr_scale">
+            <option value="2">2 ×</option>
+            <option value="3" selected>3 ×</option>
+            <option value="4">4 ×</option>
+          </select>
+        </div>
+        <p class="hint" id="srHint">超分后再做定位与拟合，可提升亚像素边缘精度。</p>
+      </div>
+
+      <div class="group s2">
+        <div class="group-head"><span class="dot s2"></span>基线 / 分界线识别</div>
+        <div class="row"><label>算法</label></div>
+        <select id="baseline_mode"></select>
+        <div class="row"><label>最大倾角</label><span class="val" id="v_slope"></span></div>
+        <input type="range" id="max_slope" min="0.01" max="0.5" step="0.01" value="0.2">
+        <div class="row"><label>搜索带宽度</label><span class="val" id="v_band"></span></div>
+        <input type="range" id="band" min="10" max="200" step="5" value="60">
+      </div>
+
+      <div class="group s3">
+        <div class="group-head"><span class="dot s3"></span>接触线 / 接触点</div>
+        <div class="row"><label>边缘算法</label></div>
+        <select id="edge_mode"></select>
+        <div class="row"><label>阈值策略</label></div>
+        <select id="threshold"></select>
+        <div class="row"><label>接触带宽度</label><span class="val" id="v_cband"></span></div>
+        <input type="range" id="contact_band" min="1" max="40" step="1" value="10">
+      </div>
+
+      <div class="group s4">
+        <div class="group-head"><span class="dot s4"></span>轮廓拟合 / 输出</div>
+        <div class="row"><label>拟合模型</label></div>
+        <select id="angle_method"></select>
+        <div class="row"><label>拟合窗口占比</label><span class="val" id="v_win"></span></div>
+        <input type="range" id="window_frac" min="0.05" max="0.6" step="0.01" value="0.25">
+        <label class="switch">
+          <input type="checkbox" id="compare" checked>
+          <span>多模型对比（输出对比图）</span>
+        </label>
+      </div>
+
+      <button class="btn primary" id="btnRun" disabled>开始分析</button>
+      <button class="btn ghost" id="btnReset">恢复默认参数</button>
+    </section>
+
+    <section class="card">
+      <h2><span class="dot ext"></span>扩展</h2>
+      <div id="extList" class="ext-list"><p class="hint">读取中…</p></div>
+      <div class="ext-actions">
+        <button class="btn ghost sm" id="btnExtReload">重载扩展</button>
+        <button class="btn ghost sm" id="btnExtOpen">打开扩展目录</button>
+      </div>
+      <p class="hint">把 <code>*.py</code> 放进扩展目录即可添加基线 / 接触线 /
+        拟合 / 导出方法，无需重新打包。</p>
+    </section>
+  </aside>
+
+  <!-- ============ 主区 ============ -->
+  <section class="content">
+    <div class="placeholder" id="placeholder">
+      <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="none" stroke="currentColor"
+        stroke-width="1.5" stroke-dasharray="6 6" opacity=".5"/>
+        <path d="M32 14c0 0-12 14-12 22a12 12 0 0 0 24 0c0-8-12-22-12-22Z" fill="none"
+        stroke="currentColor" stroke-width="2"/></svg>
+      <h3>还没有结果</h3>
+      <p>从左侧上传一张液滴图像，选择方法后点击「开始分析」。<br>
+         流程：超分 → 基线/分界线识别 → 接触线提取 → 轮廓拟合 → 输出接触角。</p>
+    </div>
+
+    <div id="result" hidden>
+      <div class="summary" id="summary"></div>
+      <div class="tabs" id="tabs"></div>
+      <div class="gallery" id="gallery"></div>
+      <div class="details card" id="details"></div>
+    </div>
+  </section>
+</main>
+
+<!-- 大图查看 -->
+<div class="lightbox" id="lightbox" hidden>
+  <div class="lb-bar">
+    <span id="lbTitle"></span>
+    <div class="lb-tools">
+      <button class="btn ghost sm" id="lbZoomOut">−</button>
+      <span class="lb-zoom" id="lbZoom">100%</span>
+      <button class="btn ghost sm" id="lbZoomIn">+</button>
+      <button class="btn ghost sm" id="lbFit">适应</button>
+      <button class="btn ghost sm" id="lbClose">关闭 ✕</button>
+    </div>
+  </div>
+  <div class="lb-stage" id="lbStage">
+    <img id="lbImg" alt="">
+    <button class="lb-nav prev" id="lbPrev">‹</button>
+    <button class="lb-nav next" id="lbNext">›</button>
+  </div>
+  <div class="lb-cap" id="lbCap"></div>
+</div>
+
+<!-- 运行遮罩 -->
+<div class="busy" id="busy" hidden>
+  <div class="busy-box">
+    <div class="spinner"></div>
+    <h3 id="busyTitle">正在分析…</h3>
+    <ul class="busy-steps" id="busySteps">
+      <li data-step="1">超分 / 预处理</li>
+      <li data-step="2">基线 / 分界线识别</li>
+      <li data-step="3">接触线 / 接触点</li>
+      <li data-step="4">轮廓拟合与输出</li>
+    </ul>
+    <p class="hint">大图或高倍超分需要数秒，请稍候…</p>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script src="/webui/app.js"></script>
+</body>
+</html>

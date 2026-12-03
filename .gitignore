@@ -1,0 +1,26 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# ---- 构建中间产物（build.bat 会生成，可随时删）----
+_dev/
+build/
+dist/
+*.spec.bak
+
+# ---- 发布目录里的成品 exe（77 MB，不放进 git；用 Releases 或 build.bat 生成）----
+AngleDrop/AngleDrop.exe
+AngleDrop.zip
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 本地日志 ----
+*.log

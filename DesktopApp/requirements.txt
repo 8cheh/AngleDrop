@@ -1,0 +1,11 @@
+# AngleDrop 运行依赖（源码方式运行：python app.py）
+numpy>=1.24
+opencv-python>=4.8
+scipy>=1.10
+Flask>=2.3
+pywebview>=5.0
+
+# 打包 exe 时才需要（build.bat 会自动装到 .buildenv 里）
+# pyinstaller>=6.0
+# Pillow>=10.0            # 只用于生成 app.ico / splash.png
+# opencv-python-headless  # 打包用：比 opencv-python 小 70MB，且不含 GUI 依赖
