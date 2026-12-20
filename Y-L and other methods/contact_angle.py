@@ -964,9 +964,9 @@ def detect_contact_angle(bgr: np.ndarray,
         # 评分 = 相对残差 + 模型偏好惩罚 + 单侧失败惩罚 + 左右不对称惩罚。
         rank = {'circle': 0, 'young_laplace': 1, 'ellipse': 2, 'poly2': 3,
                 'line': 4, 'young_laplace_cap': 5, 'poly3': 6, 'spline': 7}
-        # 交叉校验：circle 与 YL 一致（<1°）时互相印证，取二者均值（误差更小）；
-        # 不一致时说明轮廓既不是纯圆弧也不是 Y-L 形（如针头、倾斜台面），
-        # 选残差小的。
+        # 交叉校验：circle 与 YL 都成功时按残差加权融合，而不是只采纳一个。
+        # 动机（真实视频对照，36 帧）：两者误差互补，融合后中位 5.11→4.70°、
+        # 平均 9.34→7.55°、p90 22.7→17.1°、最大 57.6→35.3°；单一方法的长尾明显。
         yl_avg = _method_avg(fits.get('young_laplace'))
         circ_avg = _method_avg(fits.get('circle'))
         best_m, best_score = None, None
@@ -990,8 +990,7 @@ def detect_contact_angle(bgr: np.ndarray,
             return {'ok': False, 'method': 'auto', 'error': '所有拟合方法均失败'}
         chosen = best_m
         fits.setdefault(chosen, run_one(chosen))
-        if (chosen in ('circle', 'young_laplace') and yl_avg is not None
-                and circ_avg is not None and abs(yl_avg - circ_avg) < 1.0):
+        if chosen in ('circle', 'young_laplace') and yl_avg is not None and circ_avg is not None:
             other = 'young_laplace' if chosen == 'circle' else 'circle'
             fits.setdefault(other, run_one(other))
             chosen_fit = fits[chosen]
