@@ -50,6 +50,7 @@ AngleDrop 从**一张液滴照片**自动算出接触角：定位液滴 → 识�
 AngleDrop/
 ├── README.md                    本文件
 ├── docs/algorithm_flow.md       算法流程图（Mermaid）
+├── docs/accuracy_comparison.md  精度对照表（开源项目/文献/本机实测）
 │
 ├── AngleDrop/                   ★ 发布目录（成品）
 │   ├── AngleDrop.exe                单文件主程序（77.8 MB；体积超限不入 git，请从 Releases 下载）

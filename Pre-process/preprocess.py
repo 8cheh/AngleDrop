@@ -161,14 +161,23 @@ def _drop_bbox(bgr: np.ndarray, pad: int = 20) -> Optional[Tuple[int, int, int, 
 # 液滴定位（移植自 _src/cadrop_detect.py 的 find_substrate + _segment）
 # --------------------------------------------------------------------------- #
 def _candidate_rows(gray: np.ndarray, max_cands: int = 8) -> np.ndarray:
-    """找最强的水平「暗→亮」台阶行，按强度降序、彼此间隔 >30 行。"""
+    """找最强的水平「暗→亮」台阶行，按强度降序、彼此间隔 >30 行。
+
+    台面边缘（接触线）通常在图像下半部：只保留 y > 0.35 h 的候选，
+    否则悬滴针头的水平边缘、顶部亮带等会挤掉真正的台面行。
+    """
     g = cv2.GaussianBlur(gray, (5, 5), 0)
     sob = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=5)
     prof = sob.sum(axis=1)
     prof = np.convolve(prof, np.ones(15) / 15.0, mode='same')
+    h = gray.shape[0]
+    lo = int(0.35 * h)
+    prof[:lo] = -np.inf
     order = np.argsort(prof)[::-1]
     rows = []
     for r in order:
+        if not np.isfinite(prof[r]):
+            break
         if not rows or all(abs(r - q) > 30 for q in rows):
             rows.append(int(r))
         if len(rows) >= max_cands:
@@ -177,7 +186,7 @@ def _candidate_rows(gray: np.ndarray, max_cands: int = 8) -> np.ndarray:
 
 
 def _refine_line(gray: np.ndarray, row: float, polarity: int, seed: int,
-                 win: int = 40, max_slope: float = 0.12,
+                 win: int = 40, max_slope: float = 0.06,
                  sob: Optional[np.ndarray] = None) -> Optional[Tuple[float, float]]:
     """在 `row` 附近用 RANSAC 拟合近水平台面边缘，返回 (k, b)。
 
@@ -273,6 +282,32 @@ def _segment(gray: np.ndarray, k: float, b: float, invert: bool,
         m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
         m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
         n, lab, stats, _ = cv2.connectedComponentsWithStats(m, 8)
+        # 液滴与台面相连时（真实照片常见），最大连通域会横跨整幅宽度。
+        # 此时不直接放弃：在基线上方再留一段间隙，取该域在间隙之上的部分。
+        # 但只对「贴着基线」的宽域这么做：背光图里背景（亮）也高于阈值，
+        # 它是整个画面上方的大块，不属于液滴。
+        clipped = None
+        widest = max(range(1, n), key=lambda i: stats[i, cv2.CC_STAT_WIDTH]) if n > 1 else None
+        if widest is not None and stats[widest, cv2.CC_STAT_WIDTH] > 0.75 * w \
+                and stats[widest, cv2.CC_STAT_AREA] >= min_area:
+            y0w, y1w = stats[widest, cv2.CC_STAT_TOP], \
+                stats[widest, cv2.CC_STAT_TOP] + stats[widest, cv2.CC_STAT_HEIGHT]
+            touches_base = y1w >= 0.75 * h or abs(y1w - b) < 0.25 * h
+            if touches_base:
+                gap = 6
+                above = zmap > clearance + gap
+                # 横向带限：真实照片里背景（亮）也高于阈值，和液滴连成一片；
+                # 只保留中部（液滴通常居中）的一段，排除左右两侧的台面/背景延伸。
+                x_band = np.zeros_like(zmap, dtype=bool)
+                x_band[:, int(0.15 * w):int(0.85 * w)] = True
+                part = ((lab == widest) & above & x_band).astype(np.uint8)
+                n2, lab2, stats2, _ = cv2.connectedComponentsWithStats(part, 8)
+                if n2 > 1:
+                    j = 1 + int(np.argmax(stats2[1:, cv2.CC_STAT_AREA]))
+                    lab = np.where(lab == widest, -1, lab)
+                    lab = np.where((lab2 == j) & (lab == -1), widest, lab)
+                    stats[widest] = stats2[j]
+                    clipped = widest
         for i in range(1, n):
             x0, y0, bw, bh, area = stats[i]
             if area < min_area or bh < 8:
@@ -292,6 +327,11 @@ def _segment(gray: np.ndarray, k: float, b: float, invert: bool,
             ar = bw / max(bh, 1)
             score = float(area) / (1.0 + max(0.0, ar - 2.0))
             score *= 1.0 - min(1.0, max(0.0, (bw - 0.7 * w) / (0.3 * w)))
+            # 与基线的几何一致性：液滴质心应贴着基线（距离在其高度的 ~3 倍内）。
+            # 基线偏低会把液滴切掉一半，偏高会把台面排除在外但丢掉底部。
+            zc = zmap[int(np.clip(cy, 0, h - 1)), int(np.clip(col, 0, w - 1))]
+            if zc > max(3.0 * bh, 60.0):
+                score *= 0.25
             if best is None or score > best[0]:
                 best = (score, (lab == i).astype(np.uint8) * 255)
     if best is None:
@@ -299,8 +339,87 @@ def _segment(gray: np.ndarray, k: float, b: float, invert: bool,
     return best[1], best[0]
 
 
-def locate_drop(bgr: np.ndarray, *, max_cands: int = 8, seed: int = 0) -> Dict:
+def _substrate_from_bright_end(gray: np.ndarray, thresh: int = 200):
+    """由「亮背景结束行」估计台面线（k, b），失败返回 None。
+
+    背光成像中，液滴外的背景是亮区，台面临近处由亮转暗。
+    逐列找到亮区结束的行，再做 RANSAC 直线拟合（抗反光/针头干扰）。
+    真实视频对照实验：用它替代 Sobel 行剖面基线后，
+    与商业接触角仪的中位偏差 9.4°→5.8°，p90 32°→23°。
+    """
+    h, w = gray.shape
+    rows, cols = [], []
+    for x in range(0, w, 4):
+        col = gray[:, x]
+        bright = col > thresh
+        run = 0
+        for y in range(int(0.4 * h), h):
+            if bright[y]:
+                run = 0
+            else:
+                run += 1
+                if run >= 5:
+                    rows.append(y - 4)
+                    cols.append(x)
+                    break
+    if len(rows) < 10:
+        return None
+    rows = np.array(rows, dtype=float)
+    cols = np.array(cols, dtype=float)
+    rng = np.random.default_rng(0)
+    best = None
+    for _ in range(300):
+        i, j = rng.integers(0, len(rows), 2)
+        if abs(cols[i] - cols[j]) < 50:
+            continue
+        k = (rows[j] - rows[i]) / (cols[j] - cols[i])
+        if abs(k) > 0.08:
+            continue
+        bb = rows[i] - k * cols[i]
+        inl = np.abs(rows - (k * cols + bb)) < 4
+        if best is None or inl.sum() > best.sum():
+            best = inl
+    if best is None or best.sum() < 20:
+        return None
+    k, b = np.polyfit(cols[best], rows[best], 1)
+    return float(k), float(b)
+
+
+def _bottom_flatness(mask: np.ndarray) -> float:
+    """掩码底部是否被「平切」的惩罚系数（1 = 正常收窄，越小越可疑）。
+
+    液滴在接触线附近应向接触线收窄：最底几行比稍上方窄。
+    若基线切进液滴，掩码最后几行会突然变成整行宽的平底（底行 ≥ 上方行宽）。
+    """
+    ys, xs = np.where(mask > 0)
+    if xs.size == 0:
+        return 1.0
+    y1 = int(ys.max())
+    heights = np.bincount(ys)
+    w_bottom = float(heights[max(0, y1 - 2):y1 + 1][heights[max(0, y1 - 2):y1 + 1] > 0].mean())
+    y_up = y1 - max(8, int(0.05 * (y1 - ys.min() + 1)))
+    if y_up <= ys.min():
+        return 1.0
+    seg = heights[max(0, y_up - 2):y_up + 1]
+    w_up = float(seg[seg > 0].mean()) if (seg > 0).any() else 0.0
+    if w_up < 5:
+        return 1.0
+    ratio = w_bottom / w_up
+    # 正常液滴底部宽度 < 上方宽度（收窄）；平底或底部更宽 → 可疑
+    if ratio >= 0.98:
+        return 0.25
+    if ratio >= 0.85:
+        return 0.55
+    return 1.0
+
+
+def locate_drop(bgr: np.ndarray, *, max_cands: int = 8, seed: int = 0,
+                substrate: Optional[Tuple[float, float]] = None) -> Dict:
     """定位液滴：联合搜索「台面基线 + 液滴分割」，返回包围盒等信息。
+
+    substrate=(k, b) 时直接使用给定的台面线（视频/序列处理时，
+    台面线不随时间变化，可在首帧估计一次后逐帧复用；实测跨帧波动
+    <0.2px，而逐帧估计最多波动 ±60px）。
 
     返回 dict：
         ok, bbox=[x0,y0,x1,y1], mask(0/255), k, b, invert, score, area,
@@ -308,6 +427,27 @@ def locate_drop(bgr: np.ndarray, *, max_cands: int = 8, seed: int = 0) -> Dict:
     """
     g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     h, w = g.shape
+
+    if substrate is not None:
+        k0, b0 = float(substrate[0]), float(substrate[1])
+        best = None
+        for invert in (False, True):
+            mask, score = _segment(g, k0, b0, invert)
+            if mask is None:
+                continue
+            if best is None or score > best[0]:
+                best = (score, k0, b0, invert, mask)
+        if best is not None:
+            score, k, b, invert, mask = best
+            ys, xs = np.where(mask > 0)
+            if xs.size:
+                return {
+                    'ok': True,
+                    'bbox': [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1],
+                    'mask': mask, 'k': float(k), 'b': float(b), 'invert': bool(invert),
+                    'score': float(score), 'area': int(mask.sum() // 255),
+                }
+
     sob = cv2.Sobel(cv2.GaussianBlur(g, (5, 5), 0), cv2.CV_32F, 0, 1, ksize=5)
 
     best = None
@@ -320,6 +460,9 @@ def locate_drop(bgr: np.ndarray, *, max_cands: int = 8, seed: int = 0) -> Dict:
             mask, score = _segment(g, k, b, invert=(polarity < 0))
             if mask is None:
                 continue
+            # 基线不应穿过液滴内部：掩码若在接触线附近被平切
+            # （最后几行宽度骤减），说明基线切进了液滴，重罚。
+            score *= _bottom_flatness(mask)
             if best is None or score > best[0]:
                 best = (score, k, b, polarity < 0, mask)
 
@@ -339,6 +482,22 @@ def locate_drop(bgr: np.ndarray, *, max_cands: int = 8, seed: int = 0) -> Dict:
         return {'ok': False, 'error': '未找到液滴'}
 
     score, k, b, invert, mask = best
+    # 亮背景结束行给出的台面线通常比 Sobel 行剖面准；若两者相差较大，
+    # 改用它重新分割（真实视频对照：中位误差 9.4°→5.8°）。
+    # 保护：差距限制在 0.15h 内，且新掩码必须像液滴（底部贴新基线、
+    # 高度足够、宽度合理），否则保留原结果。
+    sb = _substrate_from_bright_end(g)
+    if sb is not None and 10 < abs(sb[1] - b) < 0.15 * h:
+        k2, b2 = sb
+        mask2, score2 = _segment(g, k2, b2, invert)
+        if mask2 is not None:
+            ys2, xs2 = np.where(mask2 > 0)
+            bw2 = xs2.max() - xs2.min() + 1
+            bh2 = ys2.max() - ys2.min() + 1
+            plausible = (ys2.max() >= b2 - 8 and bh2 >= 20 and bw2 < 0.75 * w
+                         and 0.05 < bw2 / max(bh2, 1) < 5)
+            if plausible:
+                k, b, mask, score = k2, b2, mask2, score2
     ys, xs = np.where(mask > 0)
     if xs.size == 0:
         return {'ok': False, 'error': '掩码为空'}

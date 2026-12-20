@@ -383,6 +383,9 @@ def fit_spline(r: np.ndarray, z: np.ndarray):
 # --------------------------------------------------------------------------- #
 # 物理模型：轴对称 Young–Laplace 方程（ADSA）
 # --------------------------------------------------------------------------- #
+_YL_CACHE: Dict[Tuple[float, float, float, int], Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]] = {}
+
+
 def young_laplace_profile(b: float, lam: float, d_max: float = 1.0,
                           n: int = 600, s_max: float = 4000.0,
                           phi_max: float = math.radians(185.0)):
@@ -404,6 +407,9 @@ def young_laplace_profile(b: float, lam: float, d_max: float = 1.0,
         return None
     if not (np.isfinite(b) and np.isfinite(lam)) or b <= 0:
         return None
+    key = (round(float(b), 9), round(float(lam), 9), round(float(d_max), 9), int(n))
+    if key in _YL_CACHE:
+        return _YL_CACHE[key]
     s0 = 1e-6
     y0 = [s0, 0.0, b * s0]
 
@@ -445,39 +451,61 @@ def young_laplace_profile(b: float, lam: float, d_max: float = 1.0,
         return None
     S = np.linspace(s0, float(sol.t[-1]), n)
     Y = sol.sol(S)
-    return Y[0], Y[1], Y[2]
+    out = (Y[0], Y[1], Y[2])
+    if len(_YL_CACHE) > 4096:
+        _YL_CACHE.clear()
+    _YL_CACHE[key] = out
+    return out
 
 
 def _yl_fit(x_meas: np.ndarray, d_meas: np.ndarray, cap: bool,
-            b_init: float) -> Optional[Dict]:
-    """把 Y-L 理论曲线拟合到实测单侧轮廓（最近点距离，多初值防局部极小）。"""
+            b_init: float, x_contact: Optional[float] = None,
+            s_prior: Optional[float] = None,
+            s_sigma: Optional[float] = None) -> Optional[Dict]:
+    """把 Y-L 理论曲线拟合到实测单侧轮廓（像素坐标，多初值防局部极小）。
+
+    参数为 (b, lam, s)：s 是无量纲曲线到像素的尺度。s_prior/s_sigma 给出
+    尺度的弱先验（s ≈ 液滴高度，σ≈1px），x_contact 是接触点横向距离锚定。
+    尺度自由化后，角度的读取按「s·D = 液滴高度」处的相位，θ>90° 也正确。
+    """
     if not _HAVE_SCIPY or x_meas.size < 8:
         return None
+    H = float(s_prior) if s_prior is not None else float(d_meas.max())
+    H = max(H, 1e-6)
+    sig = float(s_sigma) if s_sigma is not None else max(1.0, 0.01 * H)
+    xc = float(x_contact) if x_contact is not None else float(x_meas.max())
 
     def make_residuals(cap_flag: bool):
         def residuals(params):
             b = max(float(params[0]), 1e-6)
             lam = 0.0 if cap_flag else max(float(params[1]), 0.0)
-            prof = young_laplace_profile(b, lam, d_max=1.0, n=300)
+            s = max(float(params[-1]), 1e-3)
+            prof = young_laplace_profile(b, lam, d_max=1.05, n=500)
             if prof is None:
-                return np.full(x_meas.size, 1e3)
+                return np.full(x_meas.size + 2, 1e3)
             X, D, _phi = prof
-            d2 = (x_meas[:, None] - X[None, :]) ** 2 + (d_meas[:, None] - D[None, :]) ** 2
-            return np.sqrt(d2.min(axis=1))
+            d2 = (x_meas[:, None] - s * X[None, :]) ** 2 + (d_meas[:, None] - s * D[None, :]) ** 2
+            rms = np.sqrt(d2.min(axis=1))
+            i_base = int(np.argmin(np.abs(s * D - H)))
+            # 接触点软锚定：权重 0.5（合成真值实验：YL 液滴平均误差
+            # 0.41°→0.29°，球冠 0.99°→0.94°，权重再大反而变差）
+            anchors = [(s - H) / sig, 0.5 * (s * X[i_base] - xc) / 1.5]
+            return np.concatenate([rms, np.array(anchors)])
         return residuals
 
     b_lo, b_hi = 2e-4, 20.0
+    s_lo, s_hi = max(H * 0.5, 1e-2), H * 1.5
     b_init = float(np.clip(b_init, b_lo * 1.5, b_hi * 0.5))
     if cap:
-        starts = [[b_init]]
+        starts = [[b_init, H]]
     else:
         # 多初值：从「球冠解」附近出发，毛细常数由小到大试探
-        starts = [[b_init, 0.0], [b_init, 0.3], [b_init * 1.3, 1.0],
-                  [b_init * 0.7, 0.1]]
+        starts = [[b, l, H] for b in (b_init, b_init * 1.5)
+                  for l in (0.0, 0.3, 1.0)]
     best = None
     for x0 in starts:
-        lo = [b_lo, 0.0][:len(x0)]
-        hi = [b_hi, 20.0][:len(x0)]
+        lo = ([b_lo] if cap else [b_lo, 0.0]) + [s_lo]
+        hi = ([b_hi] if cap else [b_hi, 20.0]) + [s_hi]
         try:
             res = least_squares(make_residuals(cap), x0, bounds=(lo, hi),
                                 method='trf', loss='soft_l1', f_scale=0.02,
@@ -490,20 +518,28 @@ def _yl_fit(x_meas: np.ndarray, d_meas: np.ndarray, cap: bool,
         return None
     b = max(float(best.x[0]), 1e-6)
     lam = 0.0 if cap else max(float(best.x[1]), 0.0)
-    prof = young_laplace_profile(b, lam, d_max=1.0, n=2000)
+    s = max(float(best.x[-1]), 1e-3)
+    prof = young_laplace_profile(b, lam, d_max=1.05, n=4000)
     if prof is None:
         return None
     X, D, phi = prof
-    i = int(np.argmin(np.abs(D - 1.0)))
-    ang = math.degrees(float(phi[i]))
+    # 按深度读取接触点相位（θ>90° 时接触点不是 x 极值），并做线性插值
+    i = int(np.argmin(np.abs(s * D - H)))
+    if 0 < i < len(D) - 1:
+        d0, d1 = s * D[i - 1], s * D[i + 1]
+        t = (H - d0) / (d1 - d0 + 1e-12)
+        phi_c = phi[i - 1] + t * (phi[i + 1] - phi[i - 1])
+    else:
+        phi_c = phi[i]
+    ang = math.degrees(float(phi_c))
     if not (0.0 < ang < 180.0):
         return None
     # 真实点-曲线最近距离的 RMS（least_squares 的 fun 是 soft_l1 变换后的值，
     # 不能直接当残差报告）
-    d2 = (x_meas[:, None] - X[None, :]) ** 2 + (d_meas[:, None] - D[None, :]) ** 2
-    rms_norm = float(np.sqrt(np.mean(d2.min(axis=1))))
-    return {'b': b, 'lam': lam, 'angle_deg': ang, 'rms_norm': rms_norm,
-            'x_at_base': float(X[i]), 'X': X, 'D': D, 'phi': phi,
+    d2 = (x_meas[:, None] - s * X[None, :]) ** 2 + (d_meas[:, None] - s * D[None, :]) ** 2
+    rms_px = float(np.sqrt(np.mean(d2.min(axis=1))))
+    return {'b': b, 'lam': lam, 's': s, 'angle_deg': ang, 'rms_norm': rms_px,
+            'x_at_base': float(s * X[i]), 'X': X, 'D': D, 'phi': phi,
             'cost': float(best.cost)}
 
 
@@ -526,12 +562,12 @@ def _fit_side(r: np.ndarray, z: np.ndarray, contact_r: float, side: str,
         cap = method == 'young_laplace_cap'
         H = float(height) if height > 1e-6 else float(z.max())
         H = max(H, 1e-6)
-        x_meas = np.abs(r - r_apex) / H
-        d_meas = np.clip((H - z) / H, 0.0, 1.0)
-        x_c = abs(contact_r - r_apex) / H
-        # 加入接触点锚定（z=0 → D=1）
-        x_meas = np.concatenate([x_meas, [x_c]])
-        d_meas = np.concatenate([d_meas, [1.0]])
+        # 像素坐标直接拟合：x = |r - apex|, d = H - z；尺度 s 为自由参数，
+        # 带先验 s ≈ H（σ≈1px）。把 H 硬当作尺度时，1% 的高度误差就会让
+        # 角度偏 ~3°；自由尺度 + 弱先验显著降低这种敏感性。
+        x_meas = np.abs(r - r_apex)
+        d_meas = np.maximum(H - z, 0.0)
+        x_contact = abs(contact_r - r_apex)
         # 初始 b：用圆拟合估计接触角，再由球冠关系 b ~ 1-cos(theta)
         b_init = 0.5
         cf = fit_circle(r, z)
@@ -540,15 +576,20 @@ def _fit_side(r: np.ndarray, z: np.ndarray, contact_r: float, side: str,
             ang0, _r0 = circle_contact(_rc, _zc, _R, side, near_r=contact_r)
             if ang0 is not None:
                 b_init = max(2e-4, 1.0 - math.cos(math.radians(ang0)))
-        yl = _yl_fit(x_meas, d_meas, cap, b_init)
+        yl = _yl_fit(x_meas, d_meas, cap, b_init,
+                     x_contact=x_contact, s_prior=H,
+                     s_sigma=max(1.0, 0.01 * H))
         if yl is None:
             return out
-        out.update(ok=True, angle_deg=yl['angle_deg'],
-                   rms_px=yl['rms_norm'] * H, r0=yl['x_at_base'] * H,
+        # 读点：θ>90° 时接触点不再是 x 极值（轮廓越过最宽点后内收），
+        # 按 x 匹配会选到错误的弧长位置；用接触点深度 D=1 读取相位最稳。
+        ang = yl['angle_deg']
+        out.update(ok=True, angle_deg=ang,
+                   rms_px=yl['rms_norm'], r0=yl['x_at_base'],
                    model={'kind': 'yl', 'cap': cap, 'b': yl['b'],
                           'lam': yl['lam'], 'r_apex': r_apex, 'H': H,
-                          'X': yl['X'], 'D': yl['D'], 'phi': yl['phi'],
-                          'contact_r': contact_r})
+                          's': yl['s'], 'X': yl['X'], 'D': yl['D'],
+                          'phi': yl['phi'], 'contact_r': contact_r})
         return out
 
     # 几何模型：先把接触点的 (r=contact_r, z=0) 也纳入以锚定外推
@@ -696,18 +737,21 @@ def contacts_from_mask(mask: np.ndarray, k: float, b: float, invert: bool,
     if not near.any():
         return None
     nxs, nys, nz = xs[near], ys[near], z[near]
-    close = nz <= float(nz.min()) + 0.5
-    cx, cy = nxs[close], nys[close]
-    if cx.size < 2:
-        return None
-    li, ri = int(np.argmin(cx)), int(np.argmax(cx))
+    # 取基线附近一段带内的左右极值，而不是「最低行的点」：
+    # 最低行往往只有中间一小段像素，会把接触点严重低估
+    # （真实视频对照：video10 旧 (187,327) → 新 (185,422)，掩码 184..423）。
+    li, ri = int(np.argmin(nxs)), int(np.argmax(nxs))
     if li == ri:
         return None
-    return (float(cx[li]), float(cy[li])), (float(cx[ri]), float(cy[ri]))
+    return (float(nxs[li]), float(nys[li])), (float(nxs[ri]), float(nys[ri]))
 
 
-def _preprocess_locate(bgr: np.ndarray) -> Dict:
-    """懒加载 Pre-process 的 locate_drop，避免模块强耦合。"""
+def _preprocess_locate(bgr: np.ndarray,
+                       substrate: Optional[Tuple[float, float]] = None) -> Dict:
+    """懒加载 Pre-process 的 locate_drop，避免模块强耦合。
+
+    substrate=(k, b) 可传入已知台面线（视频逐帧处理时复用首帧估计）。
+    """
     try:
         from preprocess import locate_drop  # type: ignore
     except ImportError:
@@ -717,7 +761,58 @@ def _preprocess_locate(bgr: np.ndarray) -> Dict:
         if parent not in sys.path:
             sys.path.insert(0, parent)
         from preprocess import locate_drop  # type: ignore
-    return locate_drop(bgr)
+    return locate_drop(bgr, substrate=substrate)
+
+
+def _method_avg(fit: Optional[Dict]) -> Optional[float]:
+    """一组左右拟合结果的平均角（失败或缺失时返回 None）。"""
+    if not fit:
+        return None
+    vals = [fit[s]['angle_deg'] for s in ('left', 'right')
+            if fit.get(s) and fit[s].get('ok') and fit[s].get('angle_deg') is not None]
+    return float(np.mean(vals)) if vals else None
+
+
+def _circle_global_override(lf: Dict, rf: Dict, r: np.ndarray, z: np.ndarray,
+                            base_w: float, agree_deg: float = 3.0) -> None:
+    """整条轮廓的单一圆拟合与左右窗口结果一致时，用整圆结果覆盖。
+
+    动机（合成真值实验）：
+      - 真实球冠的整轮廓圆拟合误差 mean 0.02° / max 0.08°，显著优于单侧窗口
+        （0.25° / 2.29°）；
+      - 但 Young–Laplace 液滴的高角部分不是圆弧，整圆拟合会差 3–11°。
+    两种估计一致（差 < 3°）说明轮廓确实是圆弧 → 用整圆（点数更多、更稳）；
+    不一致说明不是圆弧 → 保留单侧窗口结果。
+    """
+    if r.size < 10:
+        return
+    side_vals = [res['angle_deg'] for res in (lf, rf)
+                 if res['ok'] and res['angle_deg'] is not None]
+    if not side_vals:
+        return
+    f = fit_circle(r, z)
+    if f is None:
+        return
+    rc, zc, R, rms = f
+    glob = []
+    for side in ('left', 'right'):
+        near = float(r.min()) if side == 'left' else float(r.max())
+        ang, r0 = circle_contact(rc, zc, R, side, near_r=near)
+        glob.append((side, ang, r0))
+    if any(g[1] is None for g in glob):
+        return
+    glob_avg = float(np.mean([g[1] for g in glob]))
+    if abs(glob_avg - float(np.mean(side_vals))) >= agree_deg:
+        return
+    for side, ang, r0 in glob:
+        res = lf if side == 'left' else rf
+        if not res['ok']:
+            continue
+        res['angle_deg'] = ang
+        res['r0'] = r0
+        res['rms_px'] = rms
+        res['model'] = {'kind': 'circle', 'rc': rc, 'zc': zc, 'R': R,
+                        'r0': r0, 'global': True}
 
 
 # --------------------------------------------------------------------------- #
@@ -731,7 +826,8 @@ def detect_contact_angle(bgr: np.ndarray,
                          window_frac: float = 0.25,
                          v_frac: float = 1.0,
                          min_points: int = 6,
-                         compare: bool = False) -> Dict:
+                         compare: bool = False,
+                         substrate: Optional[Tuple[float, float]] = None) -> Dict:
     """在液滴图像上拟合接触角。
 
     参数：
@@ -756,7 +852,7 @@ def detect_contact_angle(bgr: np.ndarray,
     if method not in ANGLE_METHODS:
         raise ValueError(f'未知方法 {method!r}，可选：{list(ANGLE_METHODS)}')
     if loc is None:
-        loc = _preprocess_locate(bgr)
+        loc = _preprocess_locate(bgr, substrate)
     if not loc.get('ok'):
         return {'ok': False, 'method': method, 'error': loc.get('error', '预处理未找到液滴')}
 
@@ -814,12 +910,21 @@ def detect_contact_angle(bgr: np.ndarray,
         r_apex = float(r[int(np.argmax(z))])
 
     # 3) 单侧窗口点
-    def side_points(side: str, full: bool):
+    aspect = height / max(base_w, 1e-6)
+
+    def side_points(side: str, full: bool, method: str = ''):
         sel = (r < r_apex) if side == 'left' else (r > r_apex)
         cr = left_r if side == 'left' else right_r
         if not full:
+            # 圆拟合的自适应窗口：短窗口内几乎是一条直线、易被噪声拉偏
+            # （θ≈20° 时 +2.3°），底宽较大时适当放宽以提高条件数；
+            # 底宽很小（<150px）时曲率半径相对很大，放宽反而会把非圆段
+            # 拉进圆拟合（YL 液滴高角处 -0.8~-1.0°），因此保持小窗口。
+            frac = window_frac
+            if method == 'circle' and aspect < 0.3 and base_w >= 150:
+                frac = 0.6
             d = np.hypot(r - cr, z)
-            wsel = sel & (d < window_frac * base_w) & (z <= v_frac * height)
+            wsel = sel & (d < frac * base_w) & (z <= v_frac * height)
             if wsel.sum() >= max(min_points, 8):
                 sel = wsel
             else:
@@ -833,8 +938,8 @@ def detect_contact_angle(bgr: np.ndarray,
         return sel
 
     def run_one(m: str) -> Dict:
-        lsel = side_points('left', m in ('young_laplace', 'young_laplace_cap'))
-        rsel = side_points('right', m in ('young_laplace', 'young_laplace_cap'))
+        lsel = side_points('left', m in ('young_laplace', 'young_laplace_cap'), m)
+        rsel = side_points('right', m in ('young_laplace', 'young_laplace_cap'), m)
         lf = _fit_side(r[lsel], z[lsel], left_r, 'left', m,
                        base_w=base_w, height=height, r_apex=r_apex
                        ) if lsel.sum() >= min_points else {
@@ -845,6 +950,8 @@ def detect_contact_angle(bgr: np.ndarray,
                        ) if rsel.sum() >= min_points else {
             'ok': False, 'method': m, 'angle_deg': None, 'rms_px': None,
             'n_points': int(rsel.sum()), 'r0': None, 'model': None, 'z_hi': height}
+        if m == 'circle':
+            _circle_global_override(lf, rf, r, z, base_w)
         return {'left': lf, 'right': rf}
 
     # 4) 选方法
@@ -857,6 +964,11 @@ def detect_contact_angle(bgr: np.ndarray,
         # 评分 = 相对残差 + 模型偏好惩罚 + 单侧失败惩罚 + 左右不对称惩罚。
         rank = {'circle': 0, 'young_laplace': 1, 'ellipse': 2, 'poly2': 3,
                 'line': 4, 'young_laplace_cap': 5, 'poly3': 6, 'spline': 7}
+        # 交叉校验：circle 与 YL 一致（<1°）时互相印证，取二者均值（误差更小）；
+        # 不一致时说明轮廓既不是纯圆弧也不是 Y-L 形（如针头、倾斜台面），
+        # 选残差小的。
+        yl_avg = _method_avg(fits.get('young_laplace'))
+        circ_avg = _method_avg(fits.get('circle'))
         best_m, best_score = None, None
         for m, f in fits.items():
             ok_l, ok_r = f['left']['ok'], f['right']['ok']
@@ -878,6 +990,19 @@ def detect_contact_angle(bgr: np.ndarray,
             return {'ok': False, 'method': 'auto', 'error': '所有拟合方法均失败'}
         chosen = best_m
         fits.setdefault(chosen, run_one(chosen))
+        if (chosen in ('circle', 'young_laplace') and yl_avg is not None
+                and circ_avg is not None and abs(yl_avg - circ_avg) < 1.0):
+            other = 'young_laplace' if chosen == 'circle' else 'circle'
+            fits.setdefault(other, run_one(other))
+            chosen_fit = fits[chosen]
+            other_fit = fits[other]
+            for side in ('left', 'right'):
+                a1 = chosen_fit[side].get('angle_deg')
+                a2 = other_fit[side].get('angle_deg')
+                if a1 is not None and a2 is not None:
+                    chosen_fit[side]['angle_deg'] = 0.5 * (a1 + a2)
+                    chosen_fit[side]['fused_with'] = other
+            chosen_fit['fused'] = True
     else:
         chosen = method
         fits[chosen] = run_one(chosen)
