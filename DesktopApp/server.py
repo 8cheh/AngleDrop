@@ -63,7 +63,7 @@ else:
     WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'webui')
 
 APP_NAME = 'AngleDrop'
-APP_VERSION = '1.1.0'
+APP_VERSION = '1.3.1'
 
 # 启动时加载软件扩展（<程序目录>/extensions、用户目录、环境变量）
 EXT_SUMMARY = EXT.load_extensions()
@@ -245,7 +245,9 @@ def _final_image(result: dict):
 # --------------------------------------------------------------------------- #
 def create_app() -> Flask:
     app = Flask(__name__, static_folder=None)
-    app.config['MAX_CONTENT_LENGTH'] = 256 * 1024 * 1024
+    app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024 * 1024
+    from studio import lab
+    app.register_blueprint(lab)
     try:                      # Flask >= 2.3
         app.json.ensure_ascii = False
         app.json.sort_keys = False
@@ -255,6 +257,10 @@ def create_app() -> Flask:
     # ---------------- 页面与静态资源 ---------------- #
     @app.route('/')
     def index():
+        return send_from_directory(WEB_DIR, 'studio.html')
+
+    @app.route('/classic')
+    def classic():
         return send_from_directory(WEB_DIR, 'index.html')
 
     @app.route('/webui/<path:fname>')

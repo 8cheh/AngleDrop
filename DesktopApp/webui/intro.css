@@ -1,0 +1,19 @@
+/* The intro is independent of the analysis controls and never gates startup. */
+.ad-intro{
+  position:fixed;inset:0;z-index:10000;isolation:isolate;overflow:hidden;
+  background:radial-gradient(ellipse 75% 68% at 50% 47%,#fff 12%,#f9fbff 56%,#edf3fa 100%);
+  color:#10192d;display:grid;place-items:center;cursor:pointer;user-select:none;
+  -webkit-tap-highlight-color:transparent;contain:layout paint;
+  animation:ad-safety 2.5s step-end forwards;
+}
+.ad-intro .ad-badge{
+  width:min(92vw,675px,164vh);position:relative;text-align:center;
+  transform:translateY(-9%);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI Variable Display','Segoe UI',sans-serif;
+}
+.ad-intro svg{display:block;width:100%;height:auto;overflow:visible}
+.ad-intro .ad-type{font-weight:650;font-size:clamp(34px,min(7.3vw,10vh),54px);line-height:1.13;letter-spacing:-.059em;margin-top:-1%}
+.ad-intro .ad-skip{position:absolute;top:24px;right:clamp(20px,3.5vw,55px);border:0;background:none;color:#64738a;letter-spacing:.08em;font:14px/1.4 'Segoe UI','Microsoft YaHei UI',sans-serif;padding:8px 10px;cursor:pointer}
+.ad-intro .ad-skip:hover{color:#075ff7}
+@keyframes ad-safety{0%{visibility:visible}100%{visibility:hidden;pointer-events:none}}
+@media (prefers-reduced-motion:reduce){.ad-intro:not(.ad-replay){display:none}}
+@media print{.ad-intro{display:none}}

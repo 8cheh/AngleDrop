@@ -43,6 +43,7 @@ if os.path.isdir(_models):
 hiddenimports = [
     # 四个步骤 + 流水线 + 扩展宿主
     'preprocess', 'baseline_lemma', 'sobel_lemma', 'contact_angle', 'pipeline',
+    'studio', 'precision', 'video_source',
     'plugin_host',
     # 科学计算（Y-L 数值积分 / 最小二乘 / 样条）
     'scipy', 'scipy.optimize', 'scipy.integrate', 'scipy.interpolate',
