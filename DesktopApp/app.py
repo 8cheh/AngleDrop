@@ -26,8 +26,8 @@ import time
 import webbrowser
 
 APP_NAME = 'AngleDrop'
-APP_VERSION = '1.1.0'
-TITLE = 'AngleDrop · 接触角测量（超分 → 基线/分界线 → 轮廓拟合 → 输出）'
+APP_VERSION = '1.3.1'
+TITLE = 'AngleDrop · 接触角工作台'
 
 
 # --------------------------------------------------------------------------- #
@@ -122,7 +122,7 @@ def open_native_window(url: str) -> bool:
         window = webview.create_window(
             TITLE, url,
             width=1480, height=940, min_size=(1120, 720),
-            background_color='#0b0f14',
+            background_color='#f5f5f7',
             text_select=False, confirm_close=False,
         )
         webview.start(debug=False, private_mode=False)

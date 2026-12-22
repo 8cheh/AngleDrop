@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AngleDrop · 接触角工作台</title>
+<link rel="stylesheet" href="/webui/studio.css">
+<link rel="stylesheet" href="/webui/intro.css">
+<script src="/webui/intro.js" defer></script>
+<script src="/webui/studio.js" defer></script>
+</head>
+<body>
+<header><nav>
+<div class="brand"><svg width="36" height="38" viewBox="0 0 36 40" aria-hidden="true"><defs><linearGradient id="water" x2=".5" y2="1"><stop stop-color="#64d4ff"/><stop offset=".72" stop-color="#087df5"/><stop offset="1" stop-color="#0054cc"/></linearGradient></defs><path d="M18 1C15 8 3 16 3 25a15 14 0 1 0 30 0C33 16 21 8 18 1Z" fill="url(#water)"/><path d="M8 26a10 10 0 0 0 12 8" stroke="white" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>AngleDrop</div>
+<div class="seg mode"><button id="photo" class="active" aria-pressed="true" data-icon="photo">图像测量</button><button id="movie" aria-pressed="false" data-icon="movie">视频分析</button></div>
+<div class="actions"><a href="/classic" id="classic" target="_blank" rel="noopener">经典工具 <span>↗</span></a><button id="guide" title="使用帮助" aria-label="使用帮助" data-icon="help"></button></div>
+</nav></header>
+<main>
+<div class="heading">
+ <div class="filename"><h1 id="title">接触角测量</h1><span id="demoTag">模拟样图</span></div>
+ <div class="actions tools">
+  <button id="camera" class="iconbtn" title="使用本机相机" aria-label="使用本机相机" data-icon="camera"></button>
+  <button id="load" class="white" data-icon="plus">导入图像</button>
+  <div class="menuwrap"><button id="save" class="blue" data-icon="export" aria-expanded="false">导出结果</button>
+   <div class="menu" hidden id="menu"><button id="csv" data-icon="table">测量数据 CSV</button><button id="png" data-icon="photo">当前标注 PNG</button><button id="json" data-icon="code">完整记录 JSON</button></div></div>
+ </div>
+</div>
+<input id="file" type="file" accept="image/*,.tif,.tiff" hidden multiple>
+<div class="grid">
+ <div class="left">
+ <article class="viewer">
+  <div class="bar">
+   <div class="seg compact"><button class="active" id="marked" aria-pressed="true">标注</button><button id="original" aria-pressed="false">原图</button></div>
+   <div class="actions zoom"><button id="smaller" title="缩小" aria-label="缩小" data-icon="minus"></button><button id="percent" title="适应窗口">100%</button><button id="bigger" title="放大" aria-label="放大" data-icon="plus"></button><i></i><button id="expand" aria-label="展开画面" title="展开画面" data-icon="expand"></button></div>
+  </div>
+  <div id="viewport">
+   <canvas id="scene" aria-label="液滴原图、接触点、基线与切线"></canvas>
+   <span id="dragHint" hidden>拖动圆点调整基线，确认后重新测量</span>
+   <div id="progress" hidden><div><strong id="status">正在测量</strong><progress id="meter" max="1"></progress><button id="stop">取消</button></div></div>
+  </div>
+  <div id="timeline" hidden>
+   <div class="bar"><strong>平均角变化</strong><div class="actions key"><span>逐帧</span><span id="smoothKey">平滑</span></div></div>
+   <canvas id="chart" aria-label="点击曲线跳到对应帧"></canvas>
+   <div class="play"><button id="prev" data-icon="prev" title="上一帧" aria-label="上一帧"></button><input type="range" min="0" max="1" value="0" id="frame"><button id="next" data-icon="next" title="下一帧" aria-label="下一帧"></button><span id="stamp"></span></div>
+  </div>
+  <div class="bar foot"><div class="actions key"><span class="base">基线</span><span class="tangent">切线</span><span class="edge">接触点</span></div><span id="size"></span></div>
+ </article>
+ <div id="tray" hidden></div>
+ <div class="below"><div id="filedesc" data-icon="photo"></div><button id="demo">载入示例</button></div>
+ </div>
+ <aside>
+  <article class="results">
+   <div class="line"><h2>测量结果</h2><span id="quality">等待测量</span></div>
+   <div class="stat"><span id="meanLabel">平均接触角</span><strong id="avg">—</strong></div>
+   <div class="lr"><div>左接触角<strong id="left">—</strong></div><div>右接触角<strong id="right">—</strong></div></div>
+   <div class="facts"><div>左右角差 <b id="diff">—</b></div><div>接触宽度 <b id="width">—</b></div><div>拟合残差 RMS <b id="rms">—</b></div><div id="jitrow" hidden>全片帧差 RMS <b id="jit"></b></div></div>
+   <div id="warning" role="status" hidden></div>
+   <details id="details"><summary>查看测量细节</summary><div class="facts" id="more"></div>
+    <button id="probe" disabled>测试基线上下移动 0.2 px</button>
+    <small id="probeResult" aria-live="polite"></small>
+   </details>
+  </article>
+  <article class="settings">
+   <div class="line"><h2>测量设置</h2><button id="reset">恢复默认</button></div>
+   <div class="line"><label>基线定位</label><div class="seg compact"><button id="auto" class="active" aria-pressed="true">自动</button><button id="manual" aria-pressed="false">手动</button></div></div>
+   <div id="edit" hidden><div class="line"><label>左端 Y <input class="num" id="startY" type="number" step="0.1"></label><label>右端 Y <input class="num" id="endY" type="number" step="0.1"></label></div><div class="line"><button id="lift">↑ 0.1 px</button><button id="lower">↓ 0.1 px</button></div></div>
+   <div class="line" id="originRow"><span>定位依据</span><b id="origin">—</b></div>
+   <div id="videoOpts" hidden>
+    <div class="line"><label for="window">时间平滑</label><select id="window"><option value="1">关闭</option><option value="5">5 帧</option><option value="9" selected>9 帧</option><option value="15">15 帧</option></select></div>
+    <div class="line"><label for="rate">采集帧率</label><label><input type="number" id="rate" min="0.01" max="10000" step="any" placeholder="自动" class="num"> Hz</label></div>
+    <div class="line"><label for="filtered">显示平滑读数</label><input type="checkbox" id="filtered" role="switch"></div>
+    <small id="videoTip">固定机位，整段锁定同一基线。请核对采集帧率。</small>
+   </div>
+   <button class="blue" id="run" data-icon="run">重新测量</button>
+  </article>
+ </aside>
+</div>
+<footer><span>AngleDrop 1.3.1　·　本机计算</span><span>明暗自动识别　·　请核对基线与液滴交界</span></footer>
+</main>
+<div id="drop" hidden>松开以导入文件</div><div id="toast" hidden role="alert"></div>
+<dialog id="info"><form method="dialog"><button class="close" aria-label="关闭" data-icon="close"></button></form>
+<h2>如何获得可靠的读数</h2>
+<p>从正侧面拍摄，保持机位稳定，保留液滴两侧的基板边缘。程序自动识别暗背景亮液滴和亮背景暗液滴。请使用原分辨率图片或视频。所有处理在本机进行。</p>
+<h3>自动识别</h3><p>反光基板有多道亮边时，会优先检查与空气交界的上沿。视频会锁定同一基线，首帧没有液滴时跳到第一个可测帧。缺测位置保留在时间轴和导出表中。</p>
+<h3>核对接触线</h3><p>放大两侧接触点。若蓝线偏离实际台面，选择手动，拖动两端手柄或以 0.1 像素微调。再次测量才会应用修改。定位依据为明暗过渡时尤其需要复核。</p>
+<h3>解读角度</h3><p>新模式对两侧亚像素轮廓进行稳健圆弧拟合，近直线段允许切线外推。残差以像素计，读数的小数位数无法证明角度准确度。快速变化时应检查逐帧值。示例基于理想球冠生成。</p>
+<h3>检查基线灵敏度</h3><p>展开“查看测量细节”，点击测试。程序会把当前基线分别上移、下移 0.2 像素，重新计算这一帧的平均角，再与原始读数比较。测试不会修改当前读数。变化较大时，请先复核接触线。该测试仅反映基线影响，不能证明绝对误差小于 0.1°。</p>
+<h3>视频与导出</h3><p>横轴为帧序号，从 0 开始。若录像以 10 fps 回放、实际以 40 Hz 采集，请填 40。勾选平滑显示可切换读数，标注始终对应原始帧。CSV 同时保留两套数据，缺测留空。图像可多选，视频每次一段，最大 1 GB。</p>
+<h3>更多算法</h3><p>打开“经典工具”可以继续使用原版 Young–Laplace、轮廓比较、插件和各步图像导出。</p>
+<button id="replayIntro" type="button">重播开场动画</button></dialog>
+<dialog id="cam"><button id="camClose" class="close" data-icon="close" aria-label="关闭相机"></button><h2>相机采集</h2><video id="live" muted autoplay playsinline></video><div class="actions"><button id="snap" class="blue" data-icon="camera">拍照测量</button><button id="record" class="white">开始录像</button></div><small>仅在本机预览与测量。相机原片请另存备份。</small></dialog>
+</body></html>

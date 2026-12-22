@@ -36,6 +36,7 @@ if os.path.isdir(_models):
 
 hiddenimports = [
     'preprocess', 'baseline_lemma', 'sobel_lemma', 'contact_angle', 'pipeline',
+    'studio', 'precision', 'video_source',
     'plugin_host',
     'scipy', 'scipy.optimize', 'scipy.integrate', 'scipy.interpolate',
     'scipy.special', 'scipy.linalg', 'scipy.sparse', 'scipy.sparse.linalg',
