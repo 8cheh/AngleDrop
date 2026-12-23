@@ -120,3 +120,46 @@ def test_generate_dataset_and_disjoint_seeds(tmp_path: Path):
         assert img is not None and img.shape == (120, 160)
         assert msk is not None and msk.shape == (120, 160)
         assert set(np.unique(msk).tolist()).issubset({0, 1, 2, 3})
+
+
+def test_horizon_offset_separates_render_from_physical_labels():
+    base_spec = sim.SessileSpec(
+        theta_deg=110.0,
+        bond=0.10,
+        radius_px=100.0,
+        tilt_k=0.02,
+        reflection_strength=0.70,
+        horizon_offset_px=0.0,
+        sub_blur_sigma=0.0,
+        seed=101,
+    )
+    off_spec = sim.SessileSpec(
+        theta_deg=110.0,
+        bond=0.10,
+        radius_px=100.0,
+        tilt_k=0.02,
+        reflection_strength=0.70,
+        horizon_offset_px=12.0,
+        sub_blur_sigma=3.0,
+        stage_dust=2,
+        seed=101,
+    )
+    s0 = sim.simulate_sessile(base_spec)
+    s1 = sim.simulate_sessile(off_spec)
+    # Physical masks and labels MUST be identical despite optical horizon shift & stage blur
+    assert np.array_equal(s0.mask, s1.mask)
+    assert s0.truth["left_contact"] == s1.truth["left_contact"]
+    assert s0.truth["right_contact"] == s1.truth["right_contact"]
+    assert s0.truth["baseline_b"] == s1.truth["baseline_b"]
+    # Rendered image pixels MUST differ
+    assert not np.array_equal(s0.image, s1.image)
+
+
+@pytest.mark.parametrize("ood_mode", ["border_touch_drop", "pendant_plus_sessile"])
+def test_new_ood_modes_marked_unmeasurable(ood_mode: str):
+    spec = sim.SessileSpec(theta_deg=115.0, radius_px=100.0, ood_mode=ood_mode, needle_width_px=18.0, seed=19)
+    sample = sim.simulate_sessile(spec)
+    assert sample.truth["measurable"] is False
+    assert sample.image.dtype == np.uint8
+    assert sample.image.shape == (480, 640)
+    assert np.any(sample.mask == sim.MASK_DROP)

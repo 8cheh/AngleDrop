@@ -44,35 +44,47 @@ def _sample_wide_spec(seed: int, stress: bool = False) -> tuple[sim.SessileSpec,
     is_ood = float(rng.random()) < 0.30
     polarity = "dark" if float(rng.random()) < 0.65 else "bright"
 
-    tilt_lim = 0.10 if stress else 0.08
+    tilt_lim = 0.25 if stress else 0.22
     tilt_k = float(rng.uniform(-tilt_lim, tilt_lim))
-    base_y = float(rng.uniform(0.42 * h, 0.92 * h))
+    base_y = float(rng.uniform(0.42 * h, 0.96 * h))
     cx = float(rng.uniform(0.24 * w, 0.76 * w))
 
     theta = float(rng.uniform(10.0, 168.0))
     bond = float(rng.uniform(0.0, 0.55))
     asym = float(rng.uniform(-0.10, 0.10))
 
-    # Choose target footprint width 12%..72% of W while keeping unclipped margins
+    # Choose target footprint width 14%..68% of W while keeping unclipped margins
     target_w_px = float(rng.uniform(0.14 * w, 0.68 * w))
     t_rad = math.radians(theta)
     sin_max = 1.0 if theta >= 90.0 else math.sin(t_rad)
     r_target = target_w_px / max(2.0 * sin_max, 0.30)
 
-    # Keep apex & contacts safely inside frame for non-clipped drops
+    # Keep apex & contacts safely inside frame for non-clipped drops (even when tilted!)
     max_r_left = (cx - 0.05 * w) / max(sin_max * (1.0 + abs(asym)), 0.20)
     max_r_right = (0.95 * w - cx) / max(sin_max * (1.0 + abs(asym)), 0.20)
     max_r_top = (base_y - 0.06 * h) / max(1.0 - math.cos(t_rad), 0.10)
     radius_px = float(max(18.0, min(r_target, max_r_left, max_r_right, max_r_top)))
 
-    # Avoid ultra-flat indistinguishable droplets (< 5 px tall at 320px width)
+    # Ensure tilted true contact points stay strictly inside [2, w-3] x [2, h-3] for positives
+    q_t = math.hypot(1.0, tilt_k)
+    est_cr = radius_px * math.sin(t_rad) * (1.0 + abs(asym))
     est_h = radius_px * (1.0 - math.cos(t_rad))
+    if not is_ood:
+        while radius_px > 20.0:
+            dy_max = abs(tilt_k) * est_cr / q_t
+            if (base_y + dy_max <= h - 4.0) and (base_y - dy_max >= 12.0) and (base_y - est_h / q_t >= 4.0):
+                break
+            radius_px *= 0.88
+            est_cr = radius_px * math.sin(t_rad) * (1.0 + abs(asym))
+            est_h = radius_px * (1.0 - math.cos(t_rad))
+
+    # Avoid ultra-flat indistinguishable droplets (< 5 px tall at 320px width)
     if est_h < 5.0:
         theta = float(max(theta, 22.0))
         t_rad = math.radians(theta)
         est_h = radius_px * (1.0 - math.cos(t_rad))
-    if base_y - est_h < 0.04 * h:
-        base_y = float(min(0.93 * h, est_h + 0.08 * h))
+    if not is_ood and base_y - est_h < 0.04 * h:
+        base_y = float(min(0.95 * h, est_h + 0.06 * h))
 
     # Randomize optical properties identically for valid and OOD (prevents shortcuts)
     if polarity == "dark":
@@ -87,13 +99,30 @@ def _sample_wide_spec(seed: int, stress: bool = False) -> tuple[sim.SessileSpec,
     finite_sub = float(rng.random()) < 0.55
     thickness = float(rng.uniform(6.0, 0.26 * h)) if finite_sub else None
     double_rim = bool(finite_sub and float(rng.random()) < 0.45)
-    reflection = float(rng.uniform(0.0, 0.90)) if float(rng.random()) < 0.65 else 0.0
+
+    # Decouple reflection strength from perspective horizon_offset_px (prevents shortcuts!)
+    if float(rng.random()) < 0.70:
+        reflection = float(rng.uniform(0.25, 0.90))
+    else:
+        reflection = float(rng.uniform(0.0, 0.20))
+
+    # 40% offset=0 (including strong reflection + 0 offset!), 60% positive offset
+    # (including ~15% weak reflection + positive offset!)
+    if float(rng.random()) < 0.60 and est_h > 10.0:
+        max_off = max(2.0, min(18.0, 0.45 * est_h))
+        horizon_offset_px = float(rng.uniform(2.0, max_off)) if max_off > 2.0 else 0.0
+    else:
+        horizon_offset_px = 0.0
+    sub_blur_sigma = float(rng.uniform(0.8, 4.8)) if float(rng.random()) < 0.65 else 0.0
+    stage_dust = int(rng.integers(0, 4)) if float(rng.random()) < 0.45 else 0
+
     caustic = float(rng.uniform(0.20, 0.85)) if float(rng.random()) < 0.55 else 0.0
 
     needle_choices = ("none", "none", "hover", "touch", "inserted", "off_axis")
     needle_mode = str(needle_choices[int(rng.integers(0, len(needle_choices)))])
-    needle_w = float(rng.uniform(0.03 * w, 0.16 * w))
+    needle_w = float(rng.uniform(0.03 * w, 0.18 * w))
     needle_off = float(rng.uniform(-0.08 * w, 0.08 * w)) if needle_mode == "off_axis" else 0.0
+    meniscus_flare = float(rng.uniform(0.20, 0.80)) if (needle_mode == "inserted" and float(rng.random()) < 0.60) else 0.0
 
     psf_hi = 3.2 if stress else 2.6
     psf_sigma = float(rng.uniform(0.4, psf_hi))
@@ -116,10 +145,15 @@ def _sample_wide_spec(seed: int, stress: bool = False) -> tuple[sim.SessileSpec,
             has_baseline = False
         elif ood_mode == "clipped_drop":
             cx = float(0.02 * w if int(rng.integers(0, 2)) == 0 else 0.98 * w)
+        elif ood_mode == "border_touch_drop":
+            est_r_bt = min(radius_px, 0.28 * w)
+            cx = float(est_r_bt * 0.72 if int(rng.integers(0, 2)) == 0 else w - est_r_bt * 0.72)
         elif ood_mode == "needle_blocks_contact":
             needle_mode = "blocks_contact"
             needle_off = -1.0 if int(rng.integers(0, 2)) == 0 else 1.0
             needle_w = float(rng.uniform(0.08 * w, 0.18 * w))
+        elif ood_mode == "pendant_plus_sessile":
+            needle_mode = "hover"
 
     spec = sim.SessileSpec(
         theta_deg=theta,
@@ -151,8 +185,12 @@ def _sample_wide_spec(seed: int, stress: bool = False) -> tuple[sim.SessileSpec,
         shot_noise=shot_noise,
         jpeg_quality=jpeg_q,
         supersample=2,
+        horizon_offset_px=horizon_offset_px,
+        sub_blur_sigma=sub_blur_sigma,
+        meniscus_flare=meniscus_flare,
+        stage_dust=stage_dust,
         ood_mode=ood_mode,
-        tier="stage2_stress" if stress else "stage2_train",
+        tier="stage2_1_stress" if stress else "stage2_1_train",
         seed=int(seed),
     )
     return spec, has_contacts, has_baseline

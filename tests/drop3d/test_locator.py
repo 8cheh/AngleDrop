@@ -129,10 +129,89 @@ def test_measure_with_locator_fallback_and_unmeasurable():
 
     fb2 = loc.measure_with_locator(sample.image, locator=_RejectingLocator())
     assert fb2["locator"] == "physics_fallback"
-    assert "LocatorRejected" in str(fb2["fallback_reason"])
+    assert "S1_VALIDATE" in str(fb2["fallback_reason"])
     assert abs(fb2["avg"] - pure["avg"]) < 1e-6
 
     # Blank image -> must raise Unmeasurable (never return neural angle or 0)
     blank = np.full((480, 640), 120, dtype=np.uint8)
     with pytest.raises(pr.Unmeasurable):
         loc.measure_with_locator(blank, locator=_RejectingLocator())
+
+
+def _oracle_pred(sample: sim.SimSample, horizon_bias: float = 0.0) -> loc.LocatorPrediction:
+    """Construct an exact oracle LocatorPrediction from simulator ground truth."""
+    h, w = sample.image.shape[:2]
+    _, meta = loc.preprocess_letterbox(sample.image)
+    m_small = cv2.resize(sample.mask, (meta.new_w, meta.new_h), interpolation=cv2.INTER_NEAREST)
+    m_full = np.zeros((loc.NET_H, loc.NET_W), dtype=np.uint8)
+    m_full[meta.pad_y : meta.pad_y + meta.new_h, meta.pad_x : meta.pad_x + meta.new_w] = m_small
+    seg_mask = cv2.resize(m_full, (loc.HM_W, loc.HM_H), interpolation=cv2.INTER_NEAREST)
+    seg_probs = np.eye(4, dtype=np.float32)[seg_mask].transpose(2, 0, 1)
+
+    lx, ly = sample.truth["left_contact"]
+    rx, ry = sample.truth["right_contact"]
+    k = float(sample.truth["baseline_k"])
+    b = float(sample.truth["baseline_b"]) + horizon_bias
+    ul, vl = loc.orig_to_hm(lx, ly + horizon_bias, meta)
+    ur, vr = loc.orig_to_hm(rx, ry + horizon_bias, meta)
+    return loc.LocatorPrediction(
+        seg_mask=seg_mask,
+        seg_probs=seg_probs,
+        left_contact=loc.ContactDecode(lx, ly + horizon_bias, float(ul), float(vl), 0.7, 0.95, 0.01),
+        right_contact=loc.ContactDecode(rx, ry + horizon_bias, float(ur), float(vr), 0.7, 0.95, 0.01),
+        baseline=loc.BaselineDecode(k=k, b=b, n_cols=100, mad_px=0.2, col_u=np.zeros(1), col_v=np.zeros(1)),
+        valid_logit=6.0,
+        valid_prob=0.9975,
+        meta=meta,
+    )
+
+
+def test_dual_hypothesis_baseline_nonreflective_vs_reflective():
+    cv2.setNumThreads(1)
+    # Non-reflective flat horizon -> selects optical horizon O
+    s_dry = sim.simulate_sessile(sim.SessileSpec(theta_deg=92.0, radius_px=110.0, reflection_strength=0.0, horizon_offset_px=0.0, seed=31))
+    p_dry = _oracle_pred(s_dry)
+    res_dry = loc.measure_with_locator(s_dry.image, locator=type("L", (), {"predict": lambda self, _: p_dry})(), mode="hybrid")
+    assert res_dry["locator"] == "onnx"
+    assert str(res_dry["baseline_case"]).startswith("neural_horizon")
+    assert abs(res_dry["avg"] - 92.0) < 1.5
+
+    # Reflective drop with perspective horizon_offset=10 px -> selects reflection cusp C
+    s_ref = sim.simulate_sessile(sim.SessileSpec(theta_deg=118.0, radius_px=110.0, reflection_strength=0.75, horizon_offset_px=10.0, sub_blur_sigma=2.0, seed=32))
+    p_ref = _oracle_pred(s_ref)
+    res_ref = loc.measure_with_locator(s_ref.image, locator=type("L", (), {"predict": lambda self, _: p_ref})(), mode="hybrid")
+    assert res_ref["locator"] == "onnx"
+    assert str(res_ref["baseline_case"]).startswith("neural_cusp")
+    assert abs(res_ref["avg"] - 118.0) < 2.0
+
+
+def test_rotated_masked_superhydrophobic_and_steep_tilt_rescue():
+    cv2.setNumThreads(1)
+    # 152 deg superhydrophobic drop with stage dust + hazy horizon offset
+    s_sh = sim.simulate_sessile(sim.SessileSpec(
+        theta_deg=152.0, radius_px=100.0, reflection_strength=0.65, horizon_offset_px=8.0,
+        sub_blur_sigma=2.0, stage_dust=3, seed=44,
+    ))
+    p_sh = _oracle_pred(s_sh)
+    r_sh = loc.measure_with_locator(s_sh.image, locator=type("L", (), {"predict": lambda self, _: p_sh})(), mode="hybrid")
+    assert r_sh["locator"] == "onnx"
+    assert abs(r_sh["avg"] - 152.0) < 4.5
+    assert str(r_sh["baseline_case"]).startswith("neural_cusp")
+
+    # Steeply tilted substrate (|k|=0.19 > precision.py limit 0.18) -> rescue mode saves it!
+    s_tilt = sim.simulate_sessile(sim.SessileSpec(
+        theta_deg=105.0, radius_px=100.0, tilt_k=0.19, reflection_strength=0.5, horizon_offset_px=0.0, seed=45,
+    ))
+    p_tilt = _oracle_pred(s_tilt)
+    with pytest.raises(pr.Unmeasurable):
+        pr.measure(s_tilt.image)
+    r_tilt = loc.measure_with_locator(s_tilt.image, locator=type("L", (), {"predict": lambda self, _: p_tilt})(), mode="rescue")
+    assert r_tilt["locator"] == "onnx_rescue"
+    assert abs(r_tilt["avg"] - 105.0) < 2.5
+
+    # Rescue mode matches pure physics bit-for-bit on clean measurable frame
+    s_clean = sim.simulate_sessile(sim.sample_spec("clean", seed=55, theta_deg=82.0))
+    pure = pr.measure(s_clean.image)
+    r_resc = loc.measure_with_locator(s_clean.image, locator=type("L", (), {"predict": lambda self, _: p_tilt})(), mode="rescue")
+    assert r_resc["locator"] == "physics_primary"
+    assert r_resc["avg"] == pure["avg"]

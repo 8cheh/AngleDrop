@@ -76,6 +76,8 @@ OOD_MODES: tuple[str, ...] = (
     "multi_drop",
     "clipped_drop",
     "needle_blocks_contact",
+    "border_touch_drop",
+    "pendant_plus_sessile",
 )
 
 PRESETS: dict[str, dict[str, Any]] = {
@@ -183,6 +185,10 @@ class SessileSpec:
     shot_noise: float = 0.0
     jpeg_quality: int | None = None
     supersample: int = 4
+    horizon_offset_px: float = 0.0
+    sub_blur_sigma: float = 0.0
+    meniscus_flare: float = 0.0
+    stage_dust: int = 0
     ood_mode: str = "none"
     tier: str = "custom"
     seed: int = 0
@@ -519,24 +525,33 @@ def simulate_sessile(spec: SessileSpec) -> SimSample:
     if spec.ood_mode == "clipped_drop" and spec.cx is None:
         side = -1.0 if int(rng.integers(0, 2)) == 0 else 1.0
         cx = 0.03 * w if side < 0 else 0.97 * w
+    elif spec.ood_mode == "border_touch_drop" and spec.cx is None:
+        # Nearly full drop whose outer flank crosses the left or right edge
+        side = -1.0 if int(rng.integers(0, 2)) == 0 else 1.0
+        est_r = min(spec.radius_px, 0.28 * w)
+        cx = est_r * 0.72 if side < 0 else w - est_r * 0.72
     base_b = base_y - tilt_k * cx
 
     hs, ws = h * ss, w * ss
     # Supersampled pixel center coordinates mapped back to original pixel frame
     xs_1d = ((np.arange(ws, dtype=np.float32) + 0.5) / ss - 0.5)[None, :]
     ys_1d = ((np.arange(hs, dtype=np.float32) + 0.5) / ss - 0.5)[:, None]
-    # Signed normal distance below baseline (d > 0 inside/below substrate surface)
+    # Signed normal distance below physical contact plane (d > 0 inside/below substrate)
     dist_below = ((ys_1d - (tilt_k * xs_1d + base_b)) / q).astype(np.float32)
 
+    horizon_off = max(0.0, float(spec.horizon_offset_px))
     sub_above = dist_below >= 0.0
     if spec.substrate_thickness is not None:
         thickness = max(2.0, float(spec.substrate_thickness))
-        sub_mask_ss = sub_above & (dist_below <= thickness)
+        physical_sub_ss = sub_above & (dist_below <= thickness)
+        optical_sub_ss = (dist_below >= -horizon_off) & (dist_below <= thickness)
     else:
         thickness = None
-        sub_mask_ss = sub_above
+        physical_sub_ss = sub_above
+        optical_sub_ss = dist_below >= -horizon_off
 
-    sub_cov_ss = sub_mask_ss.astype(np.float32)
+    sub_cov_ss = physical_sub_ss.astype(np.float32)
+    opt_sub_cov_ss = optical_sub_ss.astype(np.float32)
     drop_cov_ss = np.zeros((hs, ws), dtype=np.float32)
     mirror_cov_ss = np.zeros((hs, ws), dtype=np.float32)
     caustic_ss = np.zeros((hs, ws), dtype=np.float32)
@@ -554,6 +569,8 @@ def simulate_sessile(spec: SessileSpec) -> SimSample:
         "baseline_k": float(tilt_k),
         "baseline_b": float(base_b),
         "baseline_y_center": float(tilt_k * (0.5 * w) + base_b),
+        "horizon_offset_px": float(horizon_off),
+        "sub_blur_sigma": float(spec.sub_blur_sigma),
         "substrate_thickness": thickness,
         "double_rim": bool(spec.double_rim),
         "reflection_strength": float(spec.reflection_strength),
@@ -612,29 +629,98 @@ def simulate_sessile(spec: SessileSpec) -> SimSample:
         })
 
         n_mode = "blocks_contact" if spec.ood_mode == "needle_blocks_contact" else spec.needle_mode
+        if spec.ood_mode == "pendant_plus_sessile":
+            n_mode = "hover"
         n_poly = _needle_rect(
             apex_xy, left_xy, right_xy, meridian["height_px"],
             n_mode, spec.needle_width_px, spec.needle_offset_px, tilt_k, h,
         )
         if n_poly is not None:
+            # Optional upper meniscus shoulder flare where inserted needle meets drop
+            if n_mode == "inserted" and float(spec.meniscus_flare) > 0.0 and meridian["height_px"] > 18.0:
+                ax_n, ay_n = apex_xy
+                half_nw = max(2.5, 0.5 * float(spec.needle_width_px))
+                flare_w = half_nw + float(spec.meniscus_flare) * min(0.32 * meridian["max_r_px"], 26.0)
+                y_bot_n = float(n_poly[1][2])
+                y_top_f = max(0.0, ay_n - float(spec.meniscus_flare) * min(0.28 * meridian["height_px"], 22.0))
+                f_xs = np.array([ax_n - half_nw, ax_n + half_nw, ax_n + flare_w, ax_n - flare_w], dtype=float)
+                f_ys = np.array([y_top_f, y_top_f, min(base_y - 0.35 * meridian["height_px"], y_bot_n), min(base_y - 0.35 * meridian["height_px"], y_bot_n)], dtype=float)
+                cv2.fillPoly(drop_cov_ss, [_to_ss_poly(f_xs, f_ys, ss)], 1.0)
             cv2.fillPoly(needle_cov_ss, [_to_ss_poly(n_poly[0], n_poly[1], ss)], 1.0)
             truth["needle_mode"] = n_mode
 
-    # Strictly keep drop strictly above substrate baseline (mirror belongs to substrate!)
+            if spec.ood_mode == "pendant_plus_sessile":
+                # Hanging pendant bulb near top needle tip (non-measurable OOD frame)
+                tip_y = float(n_poly[1][2])
+                p_rx = max(12.0, min(0.10 * w, float(spec.needle_width_px) * 1.45))
+                p_ry = p_rx * 1.25
+                p_cy = min(apex_xy[1] - p_ry - 6.0, tip_y + p_ry * 0.65)
+                if p_cy > 4.0:
+                    ang_p = np.linspace(0.0, 2.0 * math.pi, 40, endpoint=False)
+                    px_p = apex_xy[0] + p_rx * np.cos(ang_p)
+                    py_p = p_cy + p_ry * np.sin(ang_p)
+                    cv2.fillPoly(drop_cov_ss, [_to_ss_poly(px_p, py_p, ss)], 1.0)
+
+    # Strictly keep drop above PHYSICAL substrate contact plane (never shifted by horizon_offset!)
     drop_cov_ss *= (1.0 - sub_above.astype(np.float32))
     caustic_ss *= drop_cov_ss
 
-    # Compose image in supersampled space
+    # Compose image in supersampled space — strict Astra render order:
+    # 1. Background -> 2. Optical substrate (independently blurred) + stage dust
+    # -> 3. Mirror reflection (STRICTLY inside physical_sub) -> 4. Drop -> 5. Needle
     canvas_ss = np.full((hs, ws), bg_level, dtype=np.float32)
 
-    # Background gradient (applied to background & softly modulates illumination)
     gx, gy = float(spec.bg_gradient[0]), float(spec.bg_gradient[1])
     if gx != 0.0 or gy != 0.0:
         nx = (xs_1d / max(1.0, w - 1.0)) - 0.5
         ny = (ys_1d / max(1.0, h - 1.0)) - 0.5
         canvas_ss += (gx * nx + gy * ny).astype(np.float32)
 
-    # Blend drop (and internal caustic highlight)
+    # 2. Optical substrate (with optional shallow-DOF blur & faint stage dust outside drop)
+    if np.any(opt_sub_cov_ss > 0.0):
+        opt_alpha = opt_sub_cov_ss
+        if float(spec.sub_blur_sigma) > 0.0:
+            sb = float(spec.sub_blur_sigma) * ss
+            opt_alpha = cv2.GaussianBlur(opt_alpha, (0, 0), sb)
+        canvas_ss = canvas_ss * (1.0 - opt_alpha) + sub_level * opt_alpha
+        if spec.double_rim and thickness is not None and thickness > 10.0:
+            rim = (dist_below > thickness - 5.0) & (dist_below < thickness - 2.0)
+            rim_val = 240.0 if spec.polarity == "bright" else 15.0
+            canvas_ss[rim] = rim_val
+
+    if int(spec.stage_dust) > 0:
+        # Soft out-of-focus dust/smudge blobs near horizon outside the drop (image only, no mask change)
+        dust_ss = np.zeros((hs, ws), dtype=np.float32)
+        for _ in range(int(spec.stage_dust)):
+            dx_d = float(rng.uniform(0.05 * w, 0.95 * w))
+            dy_d = float(tilt_k * dx_d + base_b - rng.uniform(0.0, 0.04 * h))
+            rx_d = float(rng.uniform(0.015 * w, 0.055 * w))
+            ry_d = float(rng.uniform(2.0, max(3.0, 0.025 * h)))
+            cv2.ellipse(
+                dust_ss,
+                (int(round(dx_d * ss)), int(round(dy_d * ss))),
+                (max(2, int(round(rx_d * ss))), max(2, int(round(ry_d * ss)))),
+                0.0,
+                0.0,
+                360.0,
+                float(rng.uniform(0.10, 0.32)),
+                -1,
+            )
+        dust_ss = cv2.GaussianBlur(dust_ss, (0, 0), 2.5 * ss)
+        dust_ss *= (1.0 - drop_cov_ss)
+        canvas_ss = canvas_ss * (1.0 - dust_ss) + sub_level * dust_ss
+
+    # 3. Vertically fading mirror reflection strictly inside PHYSICAL substrate (dist_below >= 0)
+    if spec.reflection_strength > 0.0 and np.any(mirror_cov_ss > 0.0) and np.any(sub_cov_ss > 0.0):
+        fade_len = max(16.0, 0.55 * max(20.0, spec.radius_px))
+        ref_blur_sigma = 1.6 * ss
+        ref_k = max(3, int(round(3.0 * ref_blur_sigma)) | 1)
+        ref_soft = cv2.GaussianBlur(mirror_cov_ss, (ref_k, ref_k), ref_blur_sigma)
+        atten = np.exp(-np.maximum(dist_below, 0.0) / fade_len)
+        alpha_ref = float(spec.reflection_strength) * ref_soft * atten * sub_cov_ss
+        canvas_ss = canvas_ss * (1.0 - alpha_ref) + drop_level * alpha_ref
+
+    # 4. Drop (and internal caustic highlight) composited ON TOP of optical substrate haze
     if np.any(drop_cov_ss > 0.0):
         canvas_ss = canvas_ss * (1.0 - drop_cov_ss) + drop_level * drop_cov_ss
         if spec.internal_caustic > 0.0:
@@ -642,25 +728,7 @@ def simulate_sessile(spec: SessileSpec) -> SimSample:
             delta_c = caustic_target - drop_level
             canvas_ss += np.clip(caustic_ss, 0.0, 1.0) * 0.65 * delta_c
 
-    # Blend substrate & optional bright double lower rim (matches validation/test_automatic.py)
-    if np.any(sub_cov_ss > 0.0):
-        canvas_ss = canvas_ss * (1.0 - sub_cov_ss) + sub_level * sub_cov_ss
-        if spec.double_rim and thickness is not None and thickness > 10.0:
-            rim = (dist_below > thickness - 5.0) & (dist_below < thickness - 2.0)
-            rim_val = 240.0 if spec.polarity == "bright" else 15.0
-            canvas_ss[rim] = rim_val
-
-        # Blend vertically fading mirror reflection strictly inside the substrate
-        if spec.reflection_strength > 0.0 and np.any(mirror_cov_ss > 0.0):
-            fade_len = max(16.0, 0.55 * max(20.0, spec.radius_px))
-            ref_blur_sigma = 1.6 * ss
-            ref_k = max(3, int(round(3.0 * ref_blur_sigma)) | 1)
-            ref_soft = cv2.GaussianBlur(mirror_cov_ss, (ref_k, ref_k), ref_blur_sigma)
-            atten = np.exp(-np.maximum(dist_below, 0.0) / fade_len)
-            alpha_ref = float(spec.reflection_strength) * ref_soft * atten * sub_cov_ss
-            canvas_ss = canvas_ss * (1.0 - alpha_ref) + drop_level * alpha_ref
-
-    # Blend needle (opaque silhouette slightly darker/brighter like drop)
+    # 5. Needle (opaque silhouette slightly darker/brighter like drop)
     if np.any(needle_cov_ss > 0.0):
         needle_val = max(0.0, drop_level - 6.0) if spec.polarity == "dark" else min(255.0, drop_level + 6.0)
         canvas_ss = canvas_ss * (1.0 - needle_cov_ss) + needle_val * needle_cov_ss

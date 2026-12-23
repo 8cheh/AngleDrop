@@ -31,6 +31,24 @@
 - **准入结论（默认测量路径：No-Go）**：因真实数据上尚未证明净覆盖与配对精度收益，`drop_locator_fpn1m.onnx` **未放入 `DesktopApp/models/`，Studio / Classic 默认路径保持纯物理算法不变**。
 - **Stage 2.1 优先级**：① 在 `_refine_baseline_original()` 中结合梯度极性、跨列连续性与双侧残差选边（缓解基线冲突回退）；② 分阶段统计基线/轮廓/拟合拒绝，并用上采样掩膜边界约束原图侧缘搜索；③ 仅基于 `validation-19` 诊断成像域差并迭代仿真分布（明确披露验证集参与调优、保持 `test-14` 隔离，禁止直接下调阈值）。
 
+### Stage 2.1：双假设基线 / 倒影尖点与旋正掩膜侧缘算子（冻结盲测记录）
+
+- **升级内容**：
+  - `drop3d/simulator.py`、`ml/dataset.py`：分离渲染层光学地平线（`horizon_offset_px` + `sub_blur_sigma`）与物理接触面真值标签，加入 `meniscus_flare`、`stage_dust`、大倾角（`±0.22`）及 `border_touch_drop`、`pendant_plus_sessile` 两类新 OOD。
+  - `drop3d/locator.py`：双假设基线选择（光学地平线 `O` 与倒影尖点 `C=N+dy` 独立评估）、基板法向旋正坐标掩膜引导侧缘跟踪（支持 `>140°` 超疏水与大倾角，针头区域截断不插值）、五门 QC 及 `hybrid` / `rescue` 双模式。
+  - `validation/eval_zero_shot.py`：显式区分披露为开发集的 `dev_validation_19`、未见 `holdout_train_117`、严格盲测 `blind_test_14` 与其子集 `blind_test_hist_5`（不重复计数）。
+- **训练与 ONNX 闸门**：本地 Intel Arc B580（`xpu:0`, `bf16`, 20 epochs, `27m 58s`，零 Colab 配额）完成重训；冻结权重 `sha256: 5803ab9d7449bfe23bc3234bf82c86a6698e850bd60af4a57750408d71df79b3`（`locator_py_sha256: 5439915a…`，`eval_py_sha256: a1bfda3d…`），`4,047,258 bytes`，6 个白名单算子，100 样本最大绝对差 `2.93e-5`，CPU 延迟 `threads=24` 时 `fwd p95 = 1.39 ms` / `e2e p95 = 4.09 ms`。
+- **合成压力集 `test_synth`**（`n=400`, `stress=True`, **`val` 校准阈值 `valid_thresh=0.93`**，与下方真实运行阈值 `0.90` 独立）：接触点中位误差 `0.974 px`，神经 OOD 误接受率 `0.93%`（纯物理 `6.54%`），有效帧覆盖率 `19.45% → 24.23%`，MAE `14.50° → 11.51°`（`-2.99°`）。
+- **真实集 `oneattension-raw-01` 冻结评估**（**运行阈值 `valid_thresh=0.90`**；披露 `validation-19` 参与 Stage 2.1 光学域差诊断，`train-117` / `test-14` / `test-hist-5` 保持盲测）：
+  - **全集 150 组 / 663 帧**：`pure = hybrid = rescue = 406/663`（**新增救回 `0` 帧 / `0` 组**，`onnx_used = 47/663 = 7.1%`；阶段拒绝：`S1_VALIDATE=443`、`S2_BASELINE=156`、`S4_FIT_QC=17`）；89 有标签组配对 283 帧 / 66 组：`pure 11.58° → hybrid 11.41°`（`-0.17°`）。
+  - **`dev_validation_19`**（开发集，配对 34 帧 / 7 组）：`pure 2.23° → hybrid 2.27°`（`+0.04°`）。
+  - **`holdout_train_117`**（未见，配对 223 帧 / 52 组）：`pure 12.80° → hybrid 12.87°`（`+0.07°`）。
+  - **`tier_a_28_groups`**（配对 62 帧 / 22 组）：`pure 5.28° → Stage 2.0 hybrid 5.54°（+0.26° 退化）→ Stage 2.1 hybrid 4.70°（相对纯物理 -0.57° 改善）`。
+  - **`blind_test_14`**（盲测，配对 26 帧 / 7 组）：`pure 11.95° → hybrid 9.75°`（`-2.20°`，但仅 7 有效组，不足以单独证明稳定泛化；注：`geom_cap` 为 31 帧 / 8 组的 `10.11°`，与 `hybrid` 的 26 帧 / 7 组口径不同，不作配对胜负声明）。
+  - **`blind_test_hist_5`**（盲测，配对 13 帧 / 4 组）：`pure 0.6616° → hybrid 0.9855°`（`+0.32°` 退化；`rescue` 保持 `0.6616°`；旧 CNN 为 `+33.684°`）。
+- **准入结论（默认生产路径：No-Go）**：因真实数据净救回覆盖仍为 `0` 帧且 `blind_test_hist_5` 有回退，`drop_locator_fpn1m_v21.onnx` **仍不放入 `DesktopApp/models/`，Studio / Classic 默认路径保持纯物理算法不变**。
+- **Stage 2.2 单一优先假设**：将**光学地平线**与**物理接触面**拆分为两个独立监督的基线预测通道（消除单通道在 `offset=0` 与 `offset>0` 之间的先验均值过冲），晋级考核以真实数据净增救回与历史集不退化为核心，不追求提高 ONNX 使用率。
+
 ---
 
 ## 以下为队友版 1.1.0 的历史说明
