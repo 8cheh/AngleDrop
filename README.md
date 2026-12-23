@@ -18,6 +18,19 @@
 
 > **诚实说明**：合成图像与仿真基准仅用于验证算法链路、边界条件与拒测逻辑，不代表实拍精度。所有物理精度声明须经独立标准样品与实拍数据验收；当前不包含任何未经实拍验证的探索性 ML/DL 权重。
 
+### Stage 2：DropLocator-FPN-1M（Intel Arc B580 训练栈与零样本审计，实验性）
+
+本分支同时沉淀了一套可复用的本地 **Intel Arc B580** 训练/导出工具链、纯 `numpy + OpenCV DNN` 推理桥接与严格 Zero-Shot 验收脚本（**零 PyTorch 运行时依赖**）：
+
+- **代码资产**：`ml/`（`model.py`、`b580_smoke.py`、`verify_onnx_gate.py`、`dataset.py`、`train.py`）、`drop3d/locator.py`（7×7 局部 soft-argmax 解码、硬拓扑校验、原图基线精化与独立纯物理 `precision.measure()` 回退）、`tests/drop3d/test_locator.py`、`validation/eval_synth_stage2.py`、`validation/eval_zero_shot.py`。
+- **本地 B580 实测**：在独立 `_dev/train_venv`（`torch==2.10.0+xpu`）中，200-step 冒烟测速达 `666.9 img/s`（FP32，151.8 MB 显存）/ `1,281.2 img/s`（BF16，177.8 MB 显存）；30,000 张纯物理仿真样本 20-epoch 训练总耗时 `26m 54s`（未动用 Colab 配额）。
+- **ONNX 部署闸门（PASS）**：冻结模型（`sha256: 500b9ba5b949b3cc75a3d45b9d0cb411ca04257a782de511e011703698f59adf`）共 `1,010,676` 参数、`4,047,258 bytes`、6 个白名单算子（`Add`/`AveragePool`/`Constant`/`Conv`/`Relu`/`Resize`）；在产品环境 `_dev/venv`（OpenCV 5.1.0，零 PyTorch/onnx）100 样本最大绝对差 `2.61e-5`（阈值 `< 1e-4`）；CPU 延迟 `threads=1` 时 `fwd p95 = 5.16 ms` / `e2e p95 = 7.37 ms`，`threads=24` 时 `fwd p95 = 1.38 ms` / `e2e p95 = 3.96 ms`。
+- **评估结果（严格区分合成与真实阈值）**：
+  - 合成压力测试（`test_synth`, `n=400`, `stress=True`, `val` 校准阈值 `valid_thresh=0.50`）：接触点中位误差 `0.362 px`，OOD 误接受率从纯物理 `13.08%` 降至 `0.93%`，有效帧覆盖率从 `38.6%` 提升至 `77.1%`（`+38.6 pp`）。
+  - 真实集严格 Zero-Shot（`oneattension-raw-01`, `valid_thresh=0.90`, 训练全程零实拍图）：全部 150 组 / 663 帧净增可测 `+2` 帧（`406 → 408`，`onnx_used=144`、`fallback=264`、`refused=255`）；89 有标签组 `66 → 67` 组 / `283 → 285` 帧（总体组 MAE `11.58° → 11.42°` 系样本集变化所致，**双方配对 283 帧组 MAE 为 `11.58° → 11.76°`**，不构成精度提升）；Tier-A 28 组 `22/28 → 23/28`（`62 → 63/92`）；历史 5 组测试集 `4/5`（`13/18`）组 MAE `0.9427°`（旧探索性 CNN 为 `+33.684°`，配对 13 帧 `geom_cap` 为 `0.9831°`）。
+- **准入结论（默认测量路径：No-Go）**：因真实数据上尚未证明净覆盖与配对精度收益，`drop_locator_fpn1m.onnx` **未放入 `DesktopApp/models/`，Studio / Classic 默认路径保持纯物理算法不变**。
+- **Stage 2.1 优先级**：① 在 `_refine_baseline_original()` 中结合梯度极性、跨列连续性与双侧残差选边（缓解基线冲突回退）；② 分阶段统计基线/轮廓/拟合拒绝，并用上采样掩膜边界约束原图侧缘搜索；③ 仅基于 `validation-19` 诊断成像域差并迭代仿真分布（明确披露验证集参与调优、保持 `test-14` 隔离，禁止直接下调阈值）。
+
 ---
 
 ## 以下为队友版 1.1.0 的历史说明

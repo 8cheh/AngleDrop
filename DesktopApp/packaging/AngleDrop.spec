@@ -58,6 +58,7 @@ hiddenimports = [
     'drop3d.tracking',
     'drop3d.hazards',
     'drop3d.simulator',
+    'drop3d.locator',
     'drop3d.tools',
     'drop3d.tools.shape_parameter_scan',
     'drop3d.workflows',
