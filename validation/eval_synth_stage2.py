@@ -80,27 +80,30 @@ def main() -> int:
     else:
         v_th = float(args.valid_thresh)
 
-    pure_errs, hyb_errs = [], []
-    pure_ok = hyb_ok = 0
-    ood_total = pure_ood_fa = hyb_ood_fa = neural_used = 0
+    pure_errs, hyb_errs, resc_errs = [], [], []
+    pure_ok = hyb_ok = resc_ok = 0
+    ood_total = pure_ood_fa = hyb_ood_fa = resc_ood_fa = neural_used = 0
     contact_errs = []
+    phys_bias_errs = []
     valid_total = 0
 
     for i in range(args.n_test):
         seed = 21_000_000 + i * 101 + 17
-        spec, hc, _hb = _sample_wide_spec(seed, stress=True)
+        spec, _hc, _hb = _sample_wide_spec(seed, stress=True)
         sample = sim.simulate_sessile(spec)
         is_valid = bool(sample.truth["measurable"])
 
         if is_valid:
             valid_total += 1
             true_avg = 0.5 * (sample.truth["theta_left_deg"] + sample.truth["theta_right_deg"])
-            # Contact median error from neural predictor alone
             pred = locator.predict(sample.image)
             lc = sample.truth["left_contact"]
             rc = sample.truth["right_contact"]
             contact_errs.append(math.hypot(pred.left_contact.x - lc[0], pred.left_contact.y - lc[1]))
             contact_errs.append(math.hypot(pred.right_contact.x - rc[0], pred.right_contact.y - rc[1]))
+            pk_t, pb_t = float(sample.truth["baseline_k"]), float(sample.truth["baseline_b"])
+            for pt in (lc, rc):
+                phys_bias_errs.append((pred.baseline.k * pt[0] + pred.baseline.b) - (pk_t * pt[0] + pb_t))
 
             try:
                 rp = pr.measure(sample.image)
@@ -110,28 +113,46 @@ def main() -> int:
                 pass
 
             try:
-                rh = loc.measure_with_locator(sample.image, locator=locator, valid_thresh=v_th)
+                rh = loc.measure_with_locator(sample.image, locator=locator, valid_thresh=v_th, mode="hybrid")
                 hyb_ok += 1
                 hyb_errs.append(float(rh["avg"]) - true_avg)
                 if rh.get("locator") == "onnx":
                     neural_used += 1
             except pr.Unmeasurable:
                 pass
+
+            try:
+                rr = loc.measure_with_locator(sample.image, locator=locator, valid_thresh=v_th, mode="rescue")
+                resc_ok += 1
+                resc_errs.append(float(rr["avg"]) - true_avg)
+            except pr.Unmeasurable:
+                pass
         else:
             ood_total += 1
+            pure_passed = False
             try:
                 pr.measure(sample.image)
                 pure_ood_fa += 1
+                pure_passed = True
             except pr.Unmeasurable:
                 pass
 
-            # Measure strict neural acceptance (valid_prob + validate_priors)
+            neural_passed = False
             try:
                 pred = locator.predict(sample.image)
                 loc.validate_priors(pred, valid_thresh=v_th)
                 hyb_ood_fa += 1
+                neural_passed = True
             except (loc.LocatorRejected, loc.LocatorUnavailable):
                 pass
+            if pure_passed:
+                resc_ood_fa += 1
+            elif neural_passed:
+                try:
+                    loc.measure_with_locator(sample.image, locator=locator, valid_thresh=v_th, mode="rescue")
+                    resc_ood_fa += 1
+                except pr.Unmeasurable:
+                    pass
 
     report: dict[str, Any] = {
         "onnx_path": str(onnx_path),
@@ -141,12 +162,16 @@ def main() -> int:
         "valid_total": valid_total,
         "ood_total": ood_total,
         "contact_med_px": round(float(np.median(contact_errs)), 3) if contact_errs else None,
+        "phys_signed_bias_px": round(float(np.median(phys_bias_errs)), 3) if phys_bias_errs else None,
         "pure_valid_cov": round(pure_ok / max(1, valid_total), 4),
         "pure_mae_deg": round(float(np.mean(np.abs(pure_errs))), 4) if pure_errs else None,
         "pure_ood_fa_rate": round(pure_ood_fa / max(1, ood_total), 4),
         "hybrid_valid_cov": round(hyb_ok / max(1, valid_total), 4),
         "hybrid_mae_deg": round(float(np.mean(np.abs(hyb_errs))), 4) if hyb_errs else None,
         "hybrid_onnx_used": neural_used,
+        "rescue_valid_cov": round(resc_ok / max(1, valid_total), 4),
+        "rescue_mae_deg": round(float(np.mean(np.abs(resc_errs))), 4) if resc_errs else None,
+        "rescue_ood_fa_rate": round(resc_ood_fa / max(1, ood_total), 4),
         "neural_ood_fa_rate": round(hyb_ood_fa / max(1, ood_total), 4),
     }
     print(json.dumps(report, indent=2), flush=True)

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ml.model import DropLocatorFPN1M, EXPECTED_PARAMS, NET_H, NET_W, count_parameters, export_onnx
+from ml.model import DropLocatorFPN1M, EXPECTED_PARAMS, EXPECTED_PARAMS_V20, NET_H, NET_W, count_parameters, export_onnx
 
 FORBIDDEN_OPS = {
     "GridSample",
@@ -91,7 +91,7 @@ for name, frame in edge_frames.items():
     if not (np.all(np.isfinite(s)) and np.all(np.isfinite(l)) and np.all(np.isfinite(v))):
         edge_ok = False
         raise RuntimeError(f"Non-finite output on edge case {name}")
-    _ = decode_outputs(s[0], l[0], float(v.ravel()[0]), meta)
+    _ = decode_outputs(s[0], l[0], v.ravel(), meta)
 
 # 3. CPU latency sweep across thread counts (warmup 50, measure 500)
 bench_frame = np.full((480, 640), 220, dtype=np.uint8)
@@ -128,7 +128,7 @@ for nt in thread_candidates:
         b_i, m_i = preprocess_letterbox(bench_frame)
         local_net.setInput(b_i)
         s, l, v = local_net.forward(out_names)
-        decode_outputs(s[0], l[0], float(v.ravel()[0]), m_i)
+        decode_outputs(s[0], l[0], v.ravel(), m_i)
         e2e_ms.append((time.perf_counter() - t0) * 1000.0)
 
     def _stats(arr):
@@ -157,22 +157,34 @@ def main() -> int:
     parser.add_argument("--n-parity", type=int, default=100)
     parser.add_argument("--max-bytes", type=int, default=5_000_000)
     parser.add_argument("--max-diff", type=float, default=1e-4)
-    parser.add_argument("--max-p95-ms", type=float, default=30.0)
+    parser.add_argument("--loc-channels", type=int, default=4)
+    parser.add_argument("--valid-channels", type=int, default=5)
+    parser.add_argument("--max-p95-ms", type=float, default=5.0)
     parser.add_argument("--json", type=str, default=None)
     args = parser.parse_args()
 
-    model = DropLocatorFPN1M()
-    n_params = count_parameters(model)
-    assert n_params == EXPECTED_PARAMS, f"Expected {EXPECTED_PARAMS}, got {n_params}"
-
+    loc_ch = int(args.loc_channels)
+    val_ch = int(args.valid_channels)
+    state = None
     if args.checkpoint:
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
         state = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
+        if "loc_head.weight" in state:
+            loc_ch = int(state["loc_head.weight"].shape[0])
+        if "valid_head.weight" in state:
+            val_ch = int(state["valid_head.weight"].shape[0])
+
+    model = DropLocatorFPN1M(loc_channels=loc_ch, valid_channels=val_ch)
+    n_params = count_parameters(model)
+    expected = EXPECTED_PARAMS if (loc_ch == 4 and val_ch == 5) else (EXPECTED_PARAMS_V20 if (loc_ch == 3 and val_ch == 1) else n_params)
+    assert n_params == expected, f"Expected {expected}, got {n_params}"
+
+    if state is not None:
         model.load_state_dict(state, strict=True)
-        print(f"Loaded checkpoint: {args.checkpoint}", flush=True)
+        print(f"Loaded checkpoint: {args.checkpoint} (loc={loc_ch}, valid={val_ch})", flush=True)
     else:
         torch.manual_seed(2026)
-        print("Using random weights (Priority-0 deployment gate)", flush=True)
+        print(f"Using random weights (Priority-0 deployment gate, loc={loc_ch}, valid={val_ch})", flush=True)
 
     model.cpu().float().eval()
     onnx_path = export_onnx(model, args.out)
@@ -236,8 +248,8 @@ def main() -> int:
     }
     expected_shapes = {
         "seg_logits": [args.n_parity, 4, 128, 160],
-        "loc_logits": [args.n_parity, 3, 128, 160],
-        "valid_logit": [args.n_parity, 1, 1, 1],
+        "loc_logits": [args.n_parity, loc_ch, 128, 160],
+        "valid_logit": [args.n_parity, val_ch, 1, 1],
     }
     print(f"Shapes: {shapes}", flush=True)
     print(f"Max abs diffs (PyTorch CPU vs OpenCV DNN): {diffs}", flush=True)

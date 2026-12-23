@@ -146,11 +146,16 @@ def test_horizon_offset_separates_render_from_physical_labels():
     )
     s0 = sim.simulate_sessile(base_spec)
     s1 = sim.simulate_sessile(off_spec)
-    # Physical masks and labels MUST be identical despite optical horizon shift & stage blur
-    assert np.array_equal(s0.mask, s1.mask)
+    # Physical drop/needle masks and contact/physical baseline labels MUST be identical
+    # despite optical horizon shift & stage blur (substrate mask aligns with visible optical horizon!)
+    assert np.array_equal(s0.mask == sim.MASK_DROP, s1.mask == sim.MASK_DROP)
+    assert np.array_equal(s0.mask == sim.MASK_NEEDLE, s1.mask == sim.MASK_NEEDLE)
     assert s0.truth["left_contact"] == s1.truth["left_contact"]
     assert s0.truth["right_contact"] == s1.truth["right_contact"]
     assert s0.truth["baseline_b"] == s1.truth["baseline_b"]
+    expected_opt_b = s0.truth["baseline_b"] - 12.0 * (1.0 + 0.02 ** 2) ** 0.5
+    assert abs(s1.truth["optical_baseline_b"] - expected_opt_b) < 1e-6
+    assert s0.truth["measurable"] is True and s1.truth["measurable"] is True
     # Rendered image pixels MUST differ
     assert not np.array_equal(s0.image, s1.image)
 

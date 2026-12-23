@@ -1,14 +1,15 @@
-"""DropLocator-FPN-1M: lightweight multi-task droplet locator (1,010,676 params).
+"""DropLocator-FPN-1M: lightweight multi-task droplet locator (Stage 2.2).
 
 Pure Conv3x3+BN+ReLU encoder + 1x1 FPN + nearest-2x Add decoder exporting cleanly
 to opset-13 single-file FP32 ONNX for OpenCV 5.1.0 ``cv2.dnn.readNetFromONNX``.
 
 Input:
     ``image``: ``[B, 3, 256, 320]`` float32 (gray/127.5 - 1, CoordConv X, Y).
-Outputs:
-    ``seg_logits``:  ``[B, 4, 128, 160]`` (0=bg, 1=drop, 2=substrate, 3=needle)
-    ``loc_logits``:  ``[B, 3, 128, 160]`` (0=left contact, 1=right contact, 2=baseline ridge)
-    ``valid_logit``: ``[B, 1, 1, 1]``     (measurability logit)
+Outputs (Stage 2.2 defaults ``loc_channels=4, valid_channels=5``, 1,011,465 params):
+    ``seg_logits``:  ``[B, 4, 128, 160]`` (0=bg, 1=drop, 2=optical_substrate, 3=needle)
+    ``loc_logits``:  ``[B, 4, 128, 160]`` (0=left, 1=right, 2=physical ridge, 3=optical ridge)
+    ``valid_logit``: ``[B, 5, 1, 1]``     (0=measurable, 1=has_drop, 2=extra_drop, 3=drop_clipped, 4=contact_occluded)
+Legacy Stage 2.0/2.1 shape ``(loc_channels=3, valid_channels=1)`` = 1,010,676 params.
 """
 from __future__ import annotations
 
@@ -19,7 +20,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-EXPECTED_PARAMS = 1_010_676
+EXPECTED_PARAMS_V20 = 1_010_676
+EXPECTED_PARAMS = 1_012_425
 NET_H = 256
 NET_W = 320
 
@@ -40,11 +42,13 @@ def _lat_conv_bn(in_ch: int, out_ch: int = 16) -> nn.Sequential:
 
 
 class DropLocatorFPN1M(nn.Module):
-    """Exact 1,010,676-parameter FPN locator from the Stage 2 architecture spec."""
+    """Lightweight 1M-param FPN locator supporting Stage 2.0 (3,1) and Stage 2.2 (4,5)."""
 
-    def __init__(self, use_coordconv: bool = True) -> None:
+    def __init__(self, use_coordconv: bool = True, loc_channels: int = 4, valid_channels: int = 5) -> None:
         super().__init__()
         self.use_coordconv = bool(use_coordconv)
+        self.loc_channels = int(loc_channels)
+        self.valid_channels = int(valid_channels)
 
         # Encoder: E1(12, 128x160), E2(24, 64x80), E3(48, 32x40), E4(96, 16x20), E5(192, 8x10)
         self.e1 = _conv_bn_relu(3, 12, stride=2)
@@ -81,9 +85,15 @@ class DropLocatorFPN1M(nn.Module):
 
         # Output heads (all with bias=True)
         self.seg_head = nn.Conv2d(16, 4, kernel_size=1, bias=True)
-        self.loc_head = nn.Conv2d(16, 3, kernel_size=1, bias=True)
+        self.loc_head = nn.Conv2d(16, self.loc_channels, kernel_size=1, bias=True)
         self.valid_pool = nn.AvgPool2d(kernel_size=(8, 10), stride=(8, 10))
-        self.valid_head = nn.Conv2d(192, 1, kernel_size=1, bias=True)
+        if self.valid_channels == 5:
+            # Dual Avg+Max global pooling preserves localized defects (pendant, occluded contact)
+            self.valid_max_pool: nn.MaxPool2d | None = nn.MaxPool2d(kernel_size=(8, 10), stride=(8, 10))
+            self.valid_head = nn.Conv2d(384, self.valid_channels, kernel_size=1, bias=True)
+        else:
+            self.valid_max_pool = None
+            self.valid_head = nn.Conv2d(192, self.valid_channels, kernel_size=1, bias=True)
 
     def forward(self, image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         if not self.use_coordconv:
@@ -106,7 +116,11 @@ class DropLocatorFPN1M(nn.Module):
 
         seg_logits = self.seg_head(p1)
         loc_logits = self.loc_head(p1)
-        valid_logit = self.valid_head(self.valid_pool(e5))
+        if self.valid_max_pool is not None:
+            v_feat = torch.cat([self.valid_pool(e5), self.valid_max_pool(e5)], dim=1)
+        else:
+            v_feat = self.valid_pool(e5)
+        valid_logit = self.valid_head(v_feat)
         return seg_logits, loc_logits, valid_logit
 
 

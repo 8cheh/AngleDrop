@@ -189,6 +189,7 @@ class SessileSpec:
     sub_blur_sigma: float = 0.0
     meniscus_flare: float = 0.0
     stage_dust: int = 0
+    stage_lip: bool = False
     ood_mode: str = "none"
     tier: str = "custom"
     seed: int = 0
@@ -511,6 +512,12 @@ def simulate_sessile(spec: SessileSpec) -> SimSample:
                 "theta_right_deg": None,
                 "baseline_k": None,
                 "baseline_b": None,
+                "optical_baseline_k": None,
+                "optical_baseline_b": None,
+                "has_drop": False,
+                "extra_drop": False,
+                "drop_clipped": False,
+                "contact_occluded": False,
                 "left_contact": None,
                 "right_contact": None,
                 "apex": None,
@@ -569,6 +576,8 @@ def simulate_sessile(spec: SessileSpec) -> SimSample:
         "baseline_k": float(tilt_k),
         "baseline_b": float(base_b),
         "baseline_y_center": float(tilt_k * (0.5 * w) + base_b),
+        "optical_baseline_k": float(tilt_k),
+        "optical_baseline_b": float(base_b - horizon_off * q),
         "horizon_offset_px": float(horizon_off),
         "sub_blur_sigma": float(spec.sub_blur_sigma),
         "substrate_thickness": thickness,
@@ -650,16 +659,22 @@ def simulate_sessile(spec: SessileSpec) -> SimSample:
             truth["needle_mode"] = n_mode
 
             if spec.ood_mode == "pendant_plus_sessile":
-                # Hanging pendant bulb near top needle tip (non-measurable OOD frame)
+                # Hanging pendant bulb strictly inside frame above the sessile apex;
+                # shorten needle so it terminates at the top of the pendant bulb without bisecting it.
                 tip_y = float(n_poly[1][2])
-                p_rx = max(12.0, min(0.10 * w, float(spec.needle_width_px) * 1.45))
-                p_ry = p_rx * 1.25
-                p_cy = min(apex_xy[1] - p_ry - 6.0, tip_y + p_ry * 0.65)
-                if p_cy > 4.0:
-                    ang_p = np.linspace(0.0, 2.0 * math.pi, 40, endpoint=False)
-                    px_p = apex_xy[0] + p_rx * np.cos(ang_p)
-                    py_p = p_cy + p_ry * np.sin(ang_p)
-                    cv2.fillPoly(drop_cov_ss, [_to_ss_poly(px_p, py_p, ss)], 1.0)
+                avail_h = float(apex_xy[1]) - 8.0
+                if avail_h >= 16.0:
+                    max_ry = max(7.0, min(0.11 * h, 0.42 * avail_h))
+                    p_ry = float(min(max_ry, max(8.0, float(spec.needle_width_px) * 1.35)))
+                    p_rx = float(max(7.0, min(0.10 * w, p_ry * 0.85)))
+                    p_cy = float(np.clip(max(tip_y + p_ry * 0.55, p_ry + 2.0), p_ry + 2.0, apex_xy[1] - p_ry - 6.0))
+                    if (p_cy - p_ry >= 1.0) and (p_cy + p_ry <= apex_xy[1] - 4.0):
+                        ang_p = np.linspace(0.0, 2.0 * math.pi, 40, endpoint=False)
+                        px_p = apex_xy[0] + p_rx * np.cos(ang_p)
+                        py_p = p_cy + p_ry * np.sin(ang_p)
+                        cv2.fillPoly(drop_cov_ss, [_to_ss_poly(px_p, py_p, ss)], 1.0)
+                        y_cut = max(0, int(round((p_cy - p_ry + 3.0) * ss)))
+                        needle_cov_ss[y_cut:, :] = 0.0
 
     # Strictly keep drop above PHYSICAL substrate contact plane (never shifted by horizon_offset!)
     drop_cov_ss *= (1.0 - sub_above.astype(np.float32))
@@ -688,14 +703,37 @@ def simulate_sessile(spec: SessileSpec) -> SimSample:
             rim_val = 240.0 if spec.polarity == "bright" else 15.0
             canvas_ss[rim] = rim_val
 
+    if spec.stage_lip and abs(tilt_k) > 0.05:
+        # Foreground stage lip protrusion on the higher side margin (image-only distractor)
+        lip_w = float(rng.uniform(0.06 * w, 0.14 * w))
+        lip_h = float(rng.uniform(3.0, max(5.0, 0.03 * h)))
+        if tilt_k > 0:
+            y_lip = float(base_b - lip_h)
+            l_xs = np.array([0.0, lip_w, lip_w, 0.0], dtype=float)
+            l_ys = np.array([y_lip, y_lip, y_lip + lip_h + 12.0, y_lip + lip_h + 12.0], dtype=float)
+        else:
+            y_lip = float(tilt_k * w + base_b - lip_h)
+            l_xs = np.array([w - lip_w, w, w, w - lip_w], dtype=float)
+            l_ys = np.array([y_lip, y_lip, y_lip + lip_h + 12.0, y_lip + lip_h + 12.0], dtype=float)
+        lip_mask = np.zeros((hs, ws), dtype=np.float32)
+        cv2.fillPoly(lip_mask, [_to_ss_poly(l_xs, l_ys, ss)], 1.0)
+        lip_mask = cv2.GaussianBlur(lip_mask, (0, 0), 0.9 * ss) * (1.0 - drop_cov_ss)
+        canvas_ss = canvas_ss * (1.0 - lip_mask) + sub_level * lip_mask
+
     if int(spec.stage_dust) > 0:
-        # Soft out-of-focus dust/smudge blobs near horizon outside the drop (image only, no mask change)
+        # High-contrast out-of-focus dust/smudge blobs (incl. near-contact distractors; image only)
         dust_ss = np.zeros((hs, ws), dtype=np.float32)
-        for _ in range(int(spec.stage_dust)):
-            dx_d = float(rng.uniform(0.05 * w, 0.95 * w))
-            dy_d = float(tilt_k * dx_d + base_b - rng.uniform(0.0, 0.04 * h))
-            rx_d = float(rng.uniform(0.015 * w, 0.055 * w))
-            ry_d = float(rng.uniform(2.0, max(3.0, 0.025 * h)))
+        n_d = int(spec.stage_dust)
+        for di in range(n_d):
+            rx_d = float(rng.uniform(0.014 * w, 0.055 * w))
+            ry_d = float(rng.uniform(2.0, max(3.5, 0.028 * h)))
+            if di == 0 and truth.get("left_contact") is not None and float(rng.random()) < 0.65:
+                side_xy = truth["left_contact"] if int(rng.integers(0, 2)) == 0 else truth["right_contact"]
+                sgn_out = -1.0 if side_xy is truth["left_contact"] else 1.0
+                dx_d = float(np.clip(float(side_xy[0]) + sgn_out * (rx_d + rng.uniform(0.02 * w, 0.12 * w)), 0.03 * w, 0.97 * w))
+            else:
+                dx_d = float(rng.uniform(0.04 * w, 0.96 * w))
+            dy_d = float(tilt_k * dx_d + base_b - rng.uniform(0.0, 0.035 * h))
             cv2.ellipse(
                 dust_ss,
                 (int(round(dx_d * ss)), int(round(dy_d * ss))),
@@ -703,12 +741,18 @@ def simulate_sessile(spec: SessileSpec) -> SimSample:
                 0.0,
                 0.0,
                 360.0,
-                float(rng.uniform(0.10, 0.32)),
+                float(rng.uniform(0.32, 0.72)),
                 -1,
             )
-        dust_ss = cv2.GaussianBlur(dust_ss, (0, 0), 2.5 * ss)
+        dust_ss = cv2.GaussianBlur(dust_ss, (0, 0), float(rng.uniform(1.2, 2.8)) * ss)
         dust_ss *= (1.0 - drop_cov_ss)
-        canvas_ss = canvas_ss * (1.0 - dust_ss) + sub_level * dust_ss
+        # Ensure genuine visible contrast (>= 32 gray levels vs background)
+        if spec.polarity == "dark":
+            smudge_val = float(min(sub_level, bg_level - rng.uniform(45.0, 120.0)))
+        else:
+            smudge_val = float(max(sub_level, bg_level + rng.uniform(45.0, 120.0)))
+        smudge_val = float(np.clip(smudge_val, 0.0, 255.0))
+        canvas_ss = canvas_ss * (1.0 - dust_ss) + smudge_val * dust_ss
 
     # 3. Vertically fading mirror reflection strictly inside PHYSICAL substrate (dist_below >= 0)
     if spec.reflection_strength > 0.0 and np.any(mirror_cov_ss > 0.0) and np.any(sub_cov_ss > 0.0):
@@ -736,21 +780,71 @@ def simulate_sessile(spec: SessileSpec) -> SimSample:
     # Downsample to original resolution (box-area pixel integration)
     if ss > 1:
         img = cv2.resize(canvas_ss, (w, h), interpolation=cv2.INTER_AREA)
-        sub_cov = cv2.resize(sub_cov_ss, (w, h), interpolation=cv2.INTER_AREA)
+        opt_sub_cov = cv2.resize(opt_sub_cov_ss, (w, h), interpolation=cv2.INTER_AREA)
         drop_cov = cv2.resize(drop_cov_ss, (w, h), interpolation=cv2.INTER_AREA)
         needle_cov = cv2.resize(needle_cov_ss, (w, h), interpolation=cv2.INTER_AREA)
     else:
         img = canvas_ss
-        sub_cov = sub_cov_ss
+        opt_sub_cov = opt_sub_cov_ss
         drop_cov = drop_cov_ss
         needle_cov = needle_cov_ss
 
-    # Build 4-class uint8 mask: reflection strictly stays class 2 (substrate),
-    # internal caustic stays class 1 (drop), needle takes top priority.
+    # Build 4-class uint8 mask aligned with visible optical substrate, drop, and needle.
     mask = np.full((h, w), MASK_BACKGROUND, dtype=np.uint8)
+    mask[opt_sub_cov >= 0.5] = MASK_SUBSTRATE
     mask[drop_cov >= 0.5] = MASK_DROP
-    mask[sub_cov >= 0.5] = MASK_SUBSTRATE
     mask[needle_cov >= 0.5] = MASK_NEEDLE
+
+    # Post-render geometric truth (Astra 1.2): labels follow RENDERED pixels, NEVER ood_mode intent!
+    drop_bin = (mask == MASK_DROP).astype(np.uint8)
+    needle_bin = (mask == MASK_NEEDLE).astype(np.uint8)
+    nl_d, lab_d, st_d, _ = cv2.connectedComponentsWithStats(drop_bin, connectivity=8)
+    if nl_d >= 2:
+        order_d = sorted(((int(st_d[i, cv2.CC_STAT_AREA]), i) for i in range(1, nl_d)), reverse=True)
+        main_area, main_id = order_d[0]
+        has_drop = main_area >= 20
+    else:
+        order_d = []
+        main_area, main_id = 0, -1
+        has_drop = False
+
+    if has_drop:
+        main_cc = lab_d == main_id
+        # Drop clipping checks ONLY main drop CC (substrate exiting bottom edge never clips drop!)
+        drop_clipped = bool(
+            np.any(main_cc[:, 0]) or np.any(main_cc[:, -1])
+            or np.any(main_cc[0, :]) or np.any(main_cc[-1, :])
+        )
+        # Secondary real drop / visible hanging pendant (ignore thin 1-3px slivers)
+        extra_drop = any(
+            area >= 20 and int(st_d[cid, cv2.CC_STAT_WIDTH]) >= 4 and int(st_d[cid, cv2.CC_STAT_HEIGHT]) >= 4
+            for area, cid in order_d[1:]
+        )
+    else:
+        drop_clipped = False
+        extra_drop = False
+
+    contact_occluded = False
+    if has_drop and (truth["left_contact"] is not None or truth["right_contact"] is not None):
+        for key in ("left_contact", "right_contact"):
+            pt = truth.get(key)
+            if pt is None:
+                contact_occluded = True
+                break
+            cx_i, cy_i = int(round(float(pt[0]))), int(round(float(pt[1])))
+            if not (1 <= cx_i <= w - 2 and 1 <= cy_i <= h - 2):
+                contact_occluded = True
+                break
+            if np.any(needle_bin[max(0, cy_i - 3) : min(h, cy_i + 4), max(0, cx_i - 3) : min(w, cx_i + 4)] > 0):
+                contact_occluded = True
+                break
+
+    measurable = bool(has_drop and (not extra_drop) and (not drop_clipped) and (not contact_occluded))
+    truth["has_drop"] = bool(has_drop)
+    truth["extra_drop"] = bool(extra_drop)
+    truth["drop_clipped"] = bool(drop_clipped)
+    truth["contact_occluded"] = bool(contact_occluded)
+    truth["measurable"] = measurable
 
     # Post-geometry optical imaging degradations
     if spec.vignette > 0.0:

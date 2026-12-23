@@ -1,10 +1,14 @@
-"""Training loop for DropLocator-FPN-1M (supports XPU, CUDA, and CPU).
+"""Training loop for DropLocator-FPN-1M Stage 2.2 (XPU, CUDA, CPU).
 
-Exact loss spec (all computed in FP32):
-    L_seg   = 0.65 * WCE([0.5, 1.0, 0.8, 3.0]) + 0.35 * PresentForegroundDice
-    L_loc   = 0.5 * (L_L + L_R) + 0.5 * L_base   (masked strictly to valid labels)
-    L_valid = BCEWithLogitsLoss
-    L       = L_seg + 2.0 * L_loc + 0.3 * L_valid
+Loss spec (all computed in FP32):
+    L_seg      = 0.65 * WCE([0.5, 1.0, 0.8, 3.0]) + 0.35 * PresentForegroundDice
+    L_contacts = 0.5 * (L_L + L_R)   (2D Gaussian CE sigma=1.5, masked to has_contacts)
+    L_phys     = visibility-weighted column CE (sigma=1.0) on ch 2 using phys_base_w
+    L_opt      = visibility-weighted column CE (sigma=1.0) on ch 3 using opt_base_w
+    L_valid    = BCE(val[:,0], valid) + masked_BCE(val[:,1:5], quality_targets, quality_masks)
+    L_align    = Huber(beta=1.5) in hm px: soft-argmax contact v_hat vs P_hat(u_hat)
+    L_offset   = Huber(beta=1.5) in hm px: (P_hat - O_hat)/hypot(1, k_gt) vs horizon_offset_hm
+    L          = L_seg + 1.0*L_contacts + 0.5*L_phys + 0.5*L_opt + 1.5*L_valid + 0.10*L_align + 0.10*L_offset
 """
 from __future__ import annotations
 
@@ -13,6 +17,7 @@ import json
 import math
 import sys
 import time
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -23,10 +28,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ml.model import DropLocatorFPN1M, EXPECTED_PARAMS, NET_H, NET_W, count_parameters
+from ml.model import DropLocatorFPN1M, EXPECTED_PARAMS, count_parameters
 
-
-# Fallback constants if model.py doesn't export HM_H/HM_W
 _HM_H = 128
 _HM_W = 160
 _NET_H = 256
@@ -44,7 +47,10 @@ def load_split(split_dir: Path, max_samples: int | None = None) -> dict[str, np.
     shards = sorted(split_dir.glob("*.npz"))
     if not shards:
         raise FileNotFoundError(f"No .npz shards found in {split_dir}")
-    parts = [dict(np.load(s)) for s in shards]
+    parts = []
+    for s in shards:
+        with np.load(s) as d:
+            parts.append({k: d[k].copy() for k in d.files})
     data = {k: np.concatenate([p[k] for p in parts], axis=0) for k in parts[0]}
     if max_samples is not None and max_samples < data["images"].shape[0]:
         data = {k: v[:max_samples] for k, v in data.items()}
@@ -74,36 +80,46 @@ def _build_batch(
     idxs: np.ndarray,
     augment: bool,
     rng: np.random.Generator,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    imgs = data["images"][idxs].astype(np.float32)  # [B, H, W]
+) -> dict[str, np.ndarray]:
+    imgs = data["images"][idxs].astype(np.float32)
     masks = data["masks"][idxs].copy()
     contacts = data["contacts_hm"][idxs].copy()
-    base_cols = data["baseline_cols"][idxs].copy()
+    phys_cols = data["phys_base_cols"][idxs].copy()
+    phys_w = data["phys_base_w"][idxs].copy()
+    opt_cols = data["opt_base_cols"][idxs].copy()
+    opt_w = data["opt_base_w"][idxs].copy()
     valid = data["valid"][idxs].astype(np.float32)
+    q_tgt = data["quality_targets"][idxs].astype(np.float32)
+    q_msk = data["quality_masks"][idxs].astype(np.float32)
     hc = data["has_contacts"][idxs].astype(np.float32)
-    hb = data["has_baseline"][idxs].astype(np.float32)
+    hp = data["has_phys_base"][idxs].astype(np.float32)
+    ho = data["has_opt_base"][idxs].astype(np.float32)
+    h_off = data["horizon_offset_hm"][idxs].astype(np.float32)
     abox = data["active_box"][idxs].copy()
+    meta_b = data["meta"][idxs].copy()
 
     if augment:
         b = imgs.shape[0]
-        # 50% exact horizontal flip (safe for symmetric padding)
         flips = rng.random(b) < 0.5
         for i in range(b):
             if not flips[i]:
                 continue
             imgs[i] = imgs[i, :, ::-1]
             masks[i] = masks[i, :, ::-1]
-            base_cols[i] = base_cols[i, ::-1]
+            phys_cols[i] = phys_cols[i, ::-1]
+            phys_w[i] = phys_w[i, ::-1]
+            opt_cols[i] = opt_cols[i, ::-1]
+            opt_w[i] = opt_w[i, ::-1]
             if hc[i] > 0.5:
                 ul, vl = contacts[i, 0]
                 ur, vr = contacts[i, 1]
-                # Swap left <-> right after horizontal mirror u' = (W-1) - u
                 contacts[i, 0] = (_HM_W - 1.0 - ur, vr)
                 contacts[i, 1] = (_HM_W - 1.0 - ul, vl)
+            if np.isfinite(meta_b[i, 2]):
+                meta_b[i, 2] = -meta_b[i, 2]
             u0, v0, u1, v1 = abox[i]
             abox[i] = (_HM_W - u1, v0, _HM_W - u0, v1)
 
-        # Brightness / contrast / mild noise jitter
         scale = rng.uniform(0.88, 1.12, size=(b, 1, 1)).astype(np.float32)
         shift = rng.uniform(-16.0, 16.0, size=(b, 1, 1)).astype(np.float32)
         noise_sig = rng.uniform(0.0, 4.0, size=(b, 1, 1)).astype(np.float32)
@@ -115,26 +131,68 @@ def _build_batch(
     blobs[:, 0] = imgs / 127.5 - 1.0
     blobs[:, 1] = _X_GRID
     blobs[:, 2] = _Y_GRID
-    return blobs, masks, contacts, base_cols, valid, hc, hb, abox
+    return {
+        "blobs": blobs,
+        "masks": masks,
+        "contacts": contacts,
+        "phys_cols": phys_cols,
+        "phys_w": phys_w,
+        "opt_cols": opt_cols,
+        "opt_w": opt_w,
+        "valid": valid,
+        "q_tgt": q_tgt,
+        "q_msk": q_msk,
+        "hc": hc,
+        "hp": hp,
+        "ho": ho,
+        "h_off": h_off,
+        "abox": abox,
+        "meta": meta_b,
+    }
+
+
+def _col_weighted_ce(logits_2d: torch.Tensor, cols_t: torch.Tensor, weights_t: torch.Tensor, has_flag: torch.Tensor) -> torch.Tensor:
+    valid_w = torch.where((has_flag[:, None] > 0.5) & torch.isfinite(cols_t), weights_t, torch.zeros_like(weights_t))
+    w_sum = valid_w.sum()
+    if float(w_sum.item()) <= 1e-6:
+        return logits_2d.new_tensor(0.0)
+    c_safe = torch.where(valid_w > 0.0, cols_t, torch.zeros_like(cols_t))
+    v_rows = torch.arange(_HM_H, device=logits_2d.device, dtype=torch.float32).view(1, _HM_H, 1)
+    g = torch.exp(-((v_rows - c_safe[:, None, :]) ** 2) / (2.0 * 1.0 ** 2))
+    g = g / g.sum(dim=1, keepdim=True).clamp_min(1e-12)
+    log_p = F.log_softmax(logits_2d, dim=1)
+    col_ce = -(g * log_p).sum(dim=1)
+    return (col_ce * valid_w).sum() / w_sum.clamp_min(1e-6)
+
+
+def _sample_ridge_at_u(v_ridge: torch.Tensor, u_pos: torch.Tensor) -> torch.Tensor:
+    """Differentiable linear interpolation of ``v_ridge [M, W]`` at continuous ``u_pos [M]``."""
+    u_c = u_pos.clamp(0.0, float(_HM_W - 1))
+    u0 = torch.floor(u_c).long()
+    u1 = torch.clamp(u0 + 1, max=_HM_W - 1)
+    frac = u_c - u0.float()
+    b_idx = torch.arange(v_ridge.shape[0], device=v_ridge.device)
+    return v_ridge[b_idx, u0] * (1.0 - frac) + v_ridge[b_idx, u1] * frac
 
 
 def compute_losses(
     seg_logits: torch.Tensor,
     loc_logits: torch.Tensor,
     valid_logit: torch.Tensor,
-    masks: torch.Tensor,
-    contacts: torch.Tensor,
-    base_cols: torch.Tensor,
-    valid: torch.Tensor,
-    has_contacts: torch.Tensor,
-    has_baseline: torch.Tensor,
+    batch_t: dict[str, torch.Tensor],
     seg_weights: torch.Tensor,
     uu_t: torch.Tensor,
     vv_t: torch.Tensor,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     seg_l = seg_logits.float()
     loc_l = loc_logits.float()
-    val_l = valid_logit.float().view(-1)
+    val_l = valid_logit.float().view(seg_l.shape[0], -1)
+
+    masks = batch_t["masks"]
+    contacts = batch_t["contacts"]
+    hc = batch_t["hc"]
+    hp = batch_t["hp"]
+    ho = batch_t["ho"]
 
     # 1. Segmentation: 0.65 * WCE + 0.35 * Present Foreground Dice
     l_wce = F.cross_entropy(seg_l, masks, weight=seg_weights)
@@ -148,56 +206,91 @@ def compute_losses(
             p_c = probs[:, cls]
             inter = (p_c * tgt).sum(dim=(1, 2))[present]
             denom = p_c.sum(dim=(1, 2))[present] + t_sum[present]
-            dice_c = (1.0 - (2.0 * inter + 1.0) / (denom + 1.0)).mean()
-            dice_terms.append(dice_c)
+            dice_terms.append((1.0 - (2.0 * inter + 1.0) / (denom + 1.0)).mean())
     l_dice = torch.stack(dice_terms).mean() if dice_terms else seg_l.new_tensor(0.0)
     l_seg = 0.65 * l_wce + 0.35 * l_dice
 
-    # 2. Contact heatmaps (sigma=1.5 hm px) — strictly masked to has_contacts == 1
-    hc_mask = has_contacts > 0.5
+    # 2. Contact heatmaps (sigma=1.5 hm px)
+    hc_mask = hc > 0.5
     if hc_mask.any():
-        c_sub = contacts[hc_mask]  # [M, 2, 2]
-        l_sub = loc_l[hc_mask, :2]  # [M, 2, H, W]
+        c_sub = contacts[hc_mask]
+        l_sub = loc_l[hc_mask, :2]
+        p_sub = F.softmax(l_sub.flatten(2), dim=-1).view(-1, 2, _HM_H, _HM_W)
         log_p = F.log_softmax(l_sub.flatten(2), dim=-1).view(-1, 2, _HM_H, _HM_W)
-
         loss_lr = []
         for side in (0, 1):
             u_s = c_sub[:, side, 0].view(-1, 1, 1)
             v_s = c_sub[:, side, 1].view(-1, 1, 1)
             g = torch.exp(-((uu_t - u_s) ** 2 + (vv_t - v_s) ** 2) / (2.0 * 1.5 ** 2))
             g = g / g.flatten(1).sum(dim=1, keepdim=True).view(-1, 1, 1).clamp_min(1e-12)
-            ce = -(g * log_p[:, side]).flatten(1).sum(dim=1).mean()
-            loss_lr.append(ce)
+            loss_lr.append(-(g * log_p[:, side]).flatten(1).sum(dim=1).mean())
         l_contacts = 0.5 * (loss_lr[0] + loss_lr[1])
     else:
         l_contacts = loc_l.new_tensor(0.0)
+        p_sub = None
 
-    # 3. Baseline ridge (sigma=1.0 hm px) — strictly masked to finite cols where has_baseline == 1
-    valid_cols = (has_baseline[:, None] > 0.5) & torch.isfinite(base_cols)  # [B, W]
-    if valid_cols.any():
-        b_safe = torch.where(valid_cols, base_cols, torch.zeros_like(base_cols))  # [B, W]
-        v_rows = torch.arange(_HM_H, device=loc_l.device, dtype=torch.float32).view(1, _HM_H, 1)
-        g_b = torch.exp(-((v_rows - b_safe[:, None, :]) ** 2) / (2.0 * 1.0 ** 2))
-        g_b = g_b / g_b.sum(dim=1, keepdim=True).clamp_min(1e-12)
-        log_pb = F.log_softmax(loc_l[:, 2], dim=1)  # [B, H, W]
-        col_ce = -(g_b * log_pb).sum(dim=1)  # [B, W]
-        l_base = col_ce[valid_cols].mean()
+    # 3. Dual baseline ridges (visibility-weighted)
+    l_phys = _col_weighted_ce(loc_l[:, 2], batch_t["phys_cols"], batch_t["phys_w"], hp)
+    l_opt = _col_weighted_ce(loc_l[:, 3], batch_t["opt_cols"], batch_t["opt_w"], ho)
+
+    # 4. Measurability + masked pos-weighted 4-attribute quality BCE (upweight has_drop==0 by 2.5x)
+    l_valid_main = F.binary_cross_entropy_with_logits(val_l[:, 0], batch_t["valid"])
+    q_pos_w = torch.tensor([1.0, 4.0, 4.0, 4.0], device=val_l.device, dtype=torch.float32)
+    q_bce = F.binary_cross_entropy_with_logits(val_l[:, 1:5], batch_t["q_tgt"], pos_weight=q_pos_w, reduction="none")
+    q_msk = batch_t["q_msk"].clone()
+    has_drop_w = torch.where(batch_t["q_tgt"][:, 0] < 0.5, 2.5, 1.0)
+    q_msk[:, 0] = q_msk[:, 0] * has_drop_w
+    l_qual = (q_bce * q_msk).sum() / q_msk.sum().clamp_min(1.0)
+    l_valid = l_valid_main + l_qual
+
+    # 5. Consistency losses in hm px: L_align & L_offset
+    v_rows = torch.arange(_HM_H, device=loc_l.device, dtype=torch.float32).view(1, _HM_H, 1)
+    v_phys_hat = (F.softmax(loc_l[:, 2], dim=1) * v_rows).sum(dim=1)  # [B, W]
+    v_opt_hat = (F.softmax(loc_l[:, 3], dim=1) * v_rows).sum(dim=1)   # [B, W]
+
+    align_m = hc_mask & (hp > 0.5)
+    if align_m.any():
+        l_a = loc_l[align_m, :2]
+        pa = F.softmax(l_a.flatten(2), dim=-1).view(-1, 2, _HM_H, _HM_W)
+        vp_a = v_phys_hat[align_m]
+        terms_a = []
+        for side in (0, 1):
+            u_hat = (pa[:, side] * uu_t).sum(dim=(1, 2))
+            v_hat = (pa[:, side] * vv_t).sum(dim=(1, 2))
+            v_line = _sample_ridge_at_u(vp_a, u_hat)
+            terms_a.append(F.smooth_l1_loss(v_hat, v_line, beta=1.5))
+        l_align = 0.5 * (terms_a[0] + terms_a[1])
     else:
-        l_base = loc_l.new_tensor(0.0)
+        l_align = loc_l.new_tensor(0.0)
 
-    l_loc = 0.5 * l_contacts + 0.5 * l_base
+    off_m = hc_mask & (hp > 0.5) & (ho > 0.5)
+    if off_m.any():
+        c_o = contacts[off_m].detach()
+        vp_o = v_phys_hat[off_m]
+        vo_o = v_opt_hat[off_m]
+        k_gt = batch_t["k_gt"][off_m]
+        k_safe = torch.where(torch.isfinite(k_gt), k_gt, torch.zeros_like(k_gt))
+        q_gt = torch.hypot(torch.ones_like(k_safe), k_safe)
+        d_l = (_sample_ridge_at_u(vp_o, c_o[:, 0, 0]) - _sample_ridge_at_u(vo_o, c_o[:, 0, 0])) / q_gt
+        d_r = (_sample_ridge_at_u(vp_o, c_o[:, 1, 0]) - _sample_ridge_at_u(vo_o, c_o[:, 1, 0])) / q_gt
+        l_offset = 0.5 * (
+            F.smooth_l1_loss(d_l, batch_t["h_off"][off_m], beta=1.5)
+            + F.smooth_l1_loss(d_r, batch_t["h_off"][off_m], beta=1.5)
+        )
+    else:
+        l_offset = loc_l.new_tensor(0.0)
 
-    # 4. Measurability logit
-    l_valid = F.binary_cross_entropy_with_logits(val_l, valid)
-
-    total = l_seg + 2.0 * l_loc + 0.3 * l_valid
+    total = l_seg + 1.0 * l_contacts + 0.5 * l_phys + 0.5 * l_opt + 1.5 * l_valid + 0.10 * l_align + 0.10 * l_offset
+    _ = p_sub
     stats = {
         "loss": float(total.item()),
         "seg": float(l_seg.item()),
-        "loc": float(l_loc.item()),
         "contacts": float(l_contacts.item()),
-        "base": float(l_base.item()),
+        "phys": float(l_phys.item()),
+        "opt": float(l_opt.item()),
         "valid": float(l_valid.item()),
+        "align": float(l_align.item()),
+        "offset": float(l_offset.item()),
     }
     return total, stats
 
@@ -216,6 +309,26 @@ def _binary_auroc(scores: np.ndarray, labels: np.ndarray) -> float:
     return float((pos_ranks - n_p * (n_p + 1.0) / 2.0) / (n_p * n_n))
 
 
+def _col_subpixel_err(ch_2d: np.ndarray, col_t: np.ndarray, col_w: np.ndarray, v0: int, v1: int, hm_to_px: float) -> tuple[float | None, float | None]:
+    use_u = np.where((col_w >= 0.99) & np.isfinite(col_t))[0]
+    if use_u.size < 4:
+        use_u = np.where((col_w > 0.0) & np.isfinite(col_t))[0]
+    if use_u.size < 4:
+        return None, None
+    errs = []
+    for u in use_u[::2]:
+        col = ch_2d[v0:v1, u].astype(np.float64)
+        pk = int(np.argmax(col)) + v0
+        r0, r1 = max(v0, pk - 3), min(v1, pk + 4)
+        win = ch_2d[r0:r1, u].astype(np.float64)
+        w = np.exp(win - win.max())
+        w /= w.sum()
+        pv_sub = float((w * np.arange(r0, r1, dtype=np.float64)).sum())
+        errs.append((pv_sub - float(col_t[u])) * hm_to_px)
+    ea = np.asarray(errs, dtype=np.float64)
+    return float(np.median(np.abs(ea))), float(np.median(ea))
+
+
 @torch.no_grad()
 def evaluate(
     model: torch.nn.Module,
@@ -228,37 +341,45 @@ def evaluate(
     rng = np.random.default_rng(0)
 
     c_errs_orig: list[float] = []
-    b_errs_orig: list[float] = []
+    p_errs_abs: list[float] = []
+    p_errs_signed: list[float] = []
+    p_errs_off0: list[float] = []
+    p_errs_offpos: list[float] = []
+    o_errs_abs: list[float] = []
     v_scores: list[float] = []
     v_labels: list[int] = []
+    needle_scores: list[float] = []
+    cf_fixed_p: dict[int, list[float]] = defaultdict(list)
     seg_correct = 0
     seg_total = 0
 
     for start in range(0, n, batch_size):
         idxs = np.arange(start, min(n, start + batch_size))
-        blobs, masks, contacts, base_cols, valid, hc, hb, abox = _build_batch(val_data, idxs, False, rng)
-        x = torch.from_numpy(blobs).to(dev)
+        b_np = _build_batch(val_data, idxs, False, rng)
+        x = torch.from_numpy(b_np["blobs"]).to(dev)
         seg_l, loc_l, val_l = model(x)
         seg_pred = seg_l.float().argmax(dim=1).cpu().numpy()
         loc_np = loc_l.float().cpu().numpy()
-        val_prob = torch.sigmoid(val_l.float().view(-1)).cpu().numpy()
+        val_prob = torch.sigmoid(val_l.float().view(len(idxs), -1)[:, 0]).cpu().numpy()
 
         v_scores.extend(val_prob.tolist())
-        v_labels.extend(valid.astype(int).tolist())
+        v_labels.extend(b_np["valid"].astype(int).tolist())
 
-        # Quick seg accuracy inside active box
         for i in range(len(idxs)):
-            u0, v0, u1, v1 = abox[i]
+            g_idx = int(idxs[i])
+            if int(val_data["needle_flag"][g_idx]) == 1 and int(val_data["valid"][g_idx]) == 1:
+                needle_scores.append(float(val_prob[i]))
+
+            u0, v0, u1, v1 = b_np["abox"][i]
             p_m = seg_pred[i, v0:v1, u0:u1]
-            t_m = masks[i, v0:v1, u0:u1]
+            t_m = b_np["masks"][i, v0:v1, u0:u1]
             seg_correct += int((p_m == t_m).sum())
             seg_total += int(t_m.size)
 
-            # Original-scale factor (map hm px -> orig px: 2.0 / scale)
-            scale = float(val_data["meta"][idxs[i], 4])
+            scale = float(val_data["meta"][g_idx, 4])
             hm_to_px = 2.0 / max(scale, 1e-6)
 
-            if hc[i] > 0.5:
+            if b_np["hc"][i] > 0.5:
                 for side in (0, 1):
                     roi = loc_np[i, side, v0:v1, u0:u1].astype(np.float64)
                     pk_r, pk_c = np.unravel_index(int(np.argmax(roi)), roi.shape)
@@ -272,46 +393,68 @@ def evaluate(
                     vv = np.arange(r0, r1, dtype=np.float64)[:, None]
                     pu_sub = float((w * uu).sum())
                     pv_sub = float((w * vv).sum())
-                    tu, tv = float(contacts[i, side, 0]), float(contacts[i, side, 1])
+                    tu, tv = float(b_np["contacts"][i, side, 0]), float(b_np["contacts"][i, side, 1])
                     c_errs_orig.append(math.hypot(pu_sub - tu, pv_sub - tv) * hm_to_px)
 
-            if hb[i] > 0.5:
-                finite_u = np.where(np.isfinite(base_cols[i]))[0]
-                if finite_u.size >= 8:
-                    col_errs = []
-                    for u in finite_u[::4]:
-                        col = loc_np[i, 2, v0:v1, u].astype(np.float64)
-                        pk = int(np.argmax(col)) + v0
-                        r0, r1 = max(v0, pk - 3), min(v1, pk + 4)
-                        win = loc_np[i, 2, r0:r1, u].astype(np.float64)
-                        w = np.exp(win - win.max())
-                        w /= w.sum()
-                        pv_sub = float((w * np.arange(r0, r1, dtype=np.float64)).sum())
-                        col_errs.append(abs(pv_sub - float(base_cols[i, u])) * hm_to_px)
-                    b_errs_orig.append(float(np.median(col_errs)))
+            if b_np["hp"][i] > 0.5:
+                pa, ps = _col_subpixel_err(loc_np[i, 2], b_np["phys_cols"][i], b_np["phys_w"][i], v0, v1, hm_to_px)
+                if pa is not None and ps is not None:
+                    p_errs_abs.append(pa)
+                    p_errs_signed.append(ps)
+                    if float(b_np["h_off"][i]) <= 0.1:
+                        p_errs_off0.append(pa)
+                    else:
+                        p_errs_offpos.append(pa)
+                    if int(val_data["cohort_type"][g_idx]) == 2:
+                        cf_fixed_p[int(val_data["cohort_id"][g_idx])].append(ps)
+
+            if b_np["ho"][i] > 0.5:
+                oa, _os = _col_subpixel_err(loc_np[i, 3], b_np["opt_cols"][i], b_np["opt_w"][i], v0, v1, hm_to_px)
+                if oa is not None:
+                    o_errs_abs.append(oa)
 
     vs = np.asarray(v_scores, dtype=np.float64)
     vl = np.asarray(v_labels, dtype=np.int32)
     ood_fa = float(np.mean(vs[vl == 0] >= 0.90)) if np.any(vl == 0) else 0.0
     pos_rec = float(np.mean(vs[vl == 1] >= 0.90)) if np.any(vl == 1) else 0.0
+    tn_fr = float(np.mean(np.asarray(needle_scores) < 0.90)) if needle_scores else 0.0
+    drifts = [max(v) - min(v) for v in cf_fixed_p.values() if len(v) >= 2]
+
     return {
         "seg_acc": round(seg_correct / max(1, seg_total), 4),
         "contact_med_px": round(float(np.median(c_errs_orig)), 3) if c_errs_orig else 999.0,
-        "contact_mean_px": round(float(np.mean(c_errs_orig)), 3) if c_errs_orig else 999.0,
-        "base_med_px": round(float(np.median(b_errs_orig)), 3) if b_errs_orig else 999.0,
+        "phys_med_px": round(float(np.median(p_errs_abs)), 3) if p_errs_abs else 999.0,
+        "phys_signed_bias_px": round(float(np.median(p_errs_signed)), 3) if p_errs_signed else 0.0,
+        "opt_med_px": round(float(np.median(o_errs_abs)), 3) if o_errs_abs else 999.0,
+        "phys_med_off0_px": round(float(np.median(p_errs_off0)), 3) if p_errs_off0 else 999.0,
+        "phys_med_offpos_px": round(float(np.median(p_errs_offpos)), 3) if p_errs_offpos else 999.0,
+        "thick_needle_false_reject": round(tn_fr, 4),
         "ood_fa_at_090": round(ood_fa, 4),
         "pos_rec_at_090": round(pos_rec, 4),
         "valid_auroc": round(_binary_auroc(vs, vl), 4),
+        "cf_fixed_P_drift_px": round(float(np.median(drifts)), 3) if drifts else 0.0,
     }
+
+
+def _compute_sel_score(vm: dict[str, float]) -> float:
+    return (
+        vm["contact_med_px"]
+        + 0.7 * vm["phys_med_px"]
+        + 0.5 * vm["opt_med_px"]
+        + 1.5 * abs(vm["phys_signed_bias_px"])
+        + 30.0 * max(0.0, vm["ood_fa_at_090"] - 0.01)
+        + 15.0 * vm["thick_needle_false_reject"]
+        + 5.0 * (1.0 - vm["pos_rec_at_090"])
+    )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data-dir", type=str, default=str(ROOT / "_dev" / "stage2_data"))
-    parser.add_argument("--out-dir", type=str, default=str(ROOT / "_dev" / "stage2_runs" / "fpn1m"))
+    parser.add_argument("--data-dir", type=str, default=str(ROOT / "_dev" / "stage2_2_data"))
+    parser.add_argument("--out-dir", type=str, default=str(ROOT / "_dev" / "stage2_2_runs" / "fpn1m_v22"))
     parser.add_argument("--device", type=str, default="auto", choices=["auto", "xpu", "cuda", "cpu"])
     parser.add_argument("--amp", type=str, default="bf16", choices=["none", "bf16"])
-    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--epochs", type=int, default=24)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--grad-accum", type=int, default=2)
     parser.add_argument("--lr", type=float, default=3e-4)
@@ -320,6 +463,8 @@ def main() -> int:
     parser.add_argument("--max-val", type=int, default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--use-coordconv", type=int, default=1)
+    parser.add_argument("--init-weights", type=str, default=None)
+    parser.add_argument("--min-lr-ratio", type=float, default=0.05)
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -337,19 +482,42 @@ def main() -> int:
     n_train = train_data["images"].shape[0]
     print(f"Loaded train={n_train}, val={val_data['images'].shape[0]}", flush=True)
 
-    model = DropLocatorFPN1M(use_coordconv=bool(args.use_coordconv)).to(dev)
+    model = DropLocatorFPN1M(use_coordconv=bool(args.use_coordconv), loc_channels=4, valid_channels=5).to(dev)
     assert count_parameters(model) == EXPECTED_PARAMS
+    best_score = float("inf")
+    if args.init_weights:
+        ckpt = torch.load(args.init_weights, map_location="cpu", weights_only=False)
+        model.load_state_dict(ckpt["model"], strict=True)
+        if isinstance(ckpt, dict) and "val" in ckpt:
+            best_score = _compute_sel_score(ckpt["val"])
+            torch.save(
+                {
+                    "model": ckpt["model"],
+                    "epoch": int(ckpt.get("epoch", 0)),
+                    "val": ckpt["val"],
+                    "args": vars(args),
+                    "init_from": str(args.init_weights),
+                },
+                out_dir / "best.pt",
+            )
+            print(
+                f"Initialized weights from {args.init_weights} (src_epoch={ckpt.get('epoch')}, baseline_sel_score={best_score:.4f})",
+                flush=True,
+            )
+        else:
+            print(f"Initialized weights from {args.init_weights}", flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay, foreach=False, fused=False)
 
     steps_per_epoch = math.ceil(n_train / (args.batch_size * args.grad_accum))
     total_steps = max(1, steps_per_epoch * args.epochs)
     warmup_steps = max(1, int(0.05 * total_steps))
+    min_lr = float(args.min_lr_ratio)
 
     def _lr_scale(step_idx: int) -> float:
         if step_idx < warmup_steps:
             return float(step_idx + 1) / float(warmup_steps)
         prog = float(step_idx - warmup_steps) / float(max(1, total_steps - warmup_steps))
-        return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
+        return min_lr + (1.0 - min_lr) * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
 
     seg_w = _SEG_WEIGHTS.to(dev)
     uu_t = _UU_T.to(dev)
@@ -357,7 +525,6 @@ def main() -> int:
     rng = np.random.default_rng(args.seed)
 
     history = []
-    best_score = float("inf")
     global_step = 0
     t_all = time.perf_counter()
 
@@ -373,23 +540,29 @@ def main() -> int:
             idxs = perm[start : start + args.batch_size]
             if idxs.size < 2:
                 continue
-            blobs, masks, contacts, base_cols, valid, hc, hb, abox = _build_batch(train_data, idxs, True, rng)
-            _ = abox
-
-            x_t = torch.from_numpy(blobs).to(dev)
-            m_t = torch.from_numpy(masks).long().to(dev)
-            c_t = torch.from_numpy(contacts).to(dev)
-            b_t = torch.from_numpy(base_cols).to(dev)
-            v_t = torch.from_numpy(valid).to(dev)
-            hc_t = torch.from_numpy(hc).to(dev)
-            hb_t = torch.from_numpy(hb).to(dev)
+            b_np = _build_batch(train_data, idxs, True, rng)
+            batch_t = {
+                "masks": torch.from_numpy(b_np["masks"]).long().to(dev),
+                "contacts": torch.from_numpy(b_np["contacts"]).to(dev),
+                "phys_cols": torch.from_numpy(b_np["phys_cols"]).to(dev),
+                "phys_w": torch.from_numpy(b_np["phys_w"]).to(dev),
+                "opt_cols": torch.from_numpy(b_np["opt_cols"]).to(dev),
+                "opt_w": torch.from_numpy(b_np["opt_w"]).to(dev),
+                "valid": torch.from_numpy(b_np["valid"]).to(dev),
+                "q_tgt": torch.from_numpy(b_np["q_tgt"]).to(dev),
+                "q_msk": torch.from_numpy(b_np["q_msk"]).to(dev),
+                "hc": torch.from_numpy(b_np["hc"]).to(dev),
+                "hp": torch.from_numpy(b_np["hp"]).to(dev),
+                "ho": torch.from_numpy(b_np["ho"]).to(dev),
+                "h_off": torch.from_numpy(b_np["h_off"]).to(dev),
+                "k_gt": torch.from_numpy(b_np["meta"][:, 2].astype(np.float32)).to(dev),
+            }
+            x_t = torch.from_numpy(b_np["blobs"]).to(dev)
 
             with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=amp_enabled):
                 seg_l, loc_l, val_l = model(x_t)
 
-            loss, st = compute_losses(
-                seg_l, loc_l, val_l, m_t, c_t, b_t, v_t, hc_t, hb_t, seg_w, uu_t, vv_t
-            )
+            loss, st = compute_losses(seg_l, loc_l, val_l, batch_t, seg_w, uu_t, vv_t)
             if not math.isfinite(st["loss"]):
                 raise RuntimeError(f"Non-finite loss at epoch {epoch}: {st}")
             (loss / float(args.grad_accum)).backward()
@@ -411,46 +584,30 @@ def main() -> int:
             torch.cuda.synchronize(dev)
         train_s = time.perf_counter() - t_ep
 
-        val_metrics = evaluate(model, val_data, dev, batch_size=32)
+        vm = evaluate(model, val_data, dev, batch_size=32)
         mean_loss = float(np.mean([r["loss"] for r in ep_losses]))
-        mean_seg = float(np.mean([r["seg"] for r in ep_losses]))
-        mean_loc = float(np.mean([r["loc"] for r in ep_losses]))
-        mean_val = float(np.mean([r["valid"] for r in ep_losses]))
-
-        # Selection score balances contact accuracy, baseline accuracy, and OOD refusal
-        sel_score = (
-            val_metrics["contact_med_px"]
-            + 0.8 * val_metrics["base_med_px"]
-            + 20.0 * val_metrics["ood_fa_at_090"]
-            + 5.0 * (1.0 - val_metrics["pos_rec_at_090"])
+        sel_score = _compute_sel_score(vm)
+        state_cpu = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+        torch.save(
+            {"model": state_cpu, "epoch": epoch, "val": vm, "sel_score": sel_score, "args": vars(args)},
+            out_dir / "last.pt",
         )
         is_best = sel_score < best_score
         if is_best:
             best_score = sel_score
-            state_cpu = {k: v.detach().cpu() for k, v in model.state_dict().items()}
             torch.save(
-                {"model": state_cpu, "epoch": epoch, "val": val_metrics, "args": vars(args)},
+                {"model": state_cpu, "epoch": epoch, "val": vm, "args": vars(args)},
                 out_dir / "best.pt",
             )
 
-        rec = {
-            "epoch": epoch,
-            "train_s": round(train_s, 2),
-            "loss": round(mean_loss, 4),
-            "seg_loss": round(mean_seg, 4),
-            "loc_loss": round(mean_loc, 4),
-            "valid_loss": round(mean_val, 4),
-            "val": val_metrics,
-            "sel_score": round(sel_score, 4),
-            "best": is_best,
-        }
+        rec = {"epoch": epoch, "train_s": round(train_s, 2), "loss": round(mean_loss, 4), "val": vm, "sel_score": round(sel_score, 4), "best": is_best}
         history.append(rec)
         print(
-            f"Epoch {epoch:2d}/{args.epochs} ({train_s:5.1f}s) "
-            f"loss={mean_loss:.3f} (seg={mean_seg:.3f} loc={mean_loc:.3f} val={mean_val:.3f}) | "
-            f"segAcc={val_metrics['seg_acc']:.3f} cMed={val_metrics['contact_med_px']:.2f}px "
-            f"bMed={val_metrics['base_med_px']:.2f}px oodFA={val_metrics['ood_fa_at_090']:.3f} "
-            f"posRec={val_metrics['pos_rec_at_090']:.3f} AUROC={val_metrics['valid_auroc']:.3f}"
+            f"Ep {epoch:2d}/{args.epochs} ({train_s:5.1f}s) L={mean_loss:.3f} | "
+            f"c={vm['contact_med_px']:.2f} p={vm['phys_med_px']:.2f}(bias={vm['phys_signed_bias_px']:+.2f}) "
+            f"o={vm['opt_med_px']:.2f} off0={vm['phys_med_off0_px']:.2f} off+={vm['phys_med_offpos_px']:.2f} | "
+            f"tnFR={vm['thick_needle_false_reject']:.3f} oodFA={vm['ood_fa_at_090']:.3f} "
+            f"posR={vm['pos_rec_at_090']:.3f} AUROC={vm['valid_auroc']:.3f} cfP={vm['cf_fixed_P_drift_px']:.2f}"
             f"{' *BEST*' if is_best else ''}",
             flush=True,
         )

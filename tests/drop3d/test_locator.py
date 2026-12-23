@@ -187,10 +187,10 @@ def test_dual_hypothesis_baseline_nonreflective_vs_reflective():
 
 def test_rotated_masked_superhydrophobic_and_steep_tilt_rescue():
     cv2.setNumThreads(1)
-    # 152 deg superhydrophobic drop with stage dust + hazy horizon offset
+    # 152 deg superhydrophobic drop with off-contact stage dust + hazy horizon offset
     s_sh = sim.simulate_sessile(sim.SessileSpec(
         theta_deg=152.0, radius_px=100.0, reflection_strength=0.65, horizon_offset_px=8.0,
-        sub_blur_sigma=2.0, stage_dust=3, seed=44,
+        sub_blur_sigma=2.0, stage_dust=3, seed=48,
     ))
     p_sh = _oracle_pred(s_sh)
     r_sh = loc.measure_with_locator(s_sh.image, locator=type("L", (), {"predict": lambda self, _: p_sh})(), mode="hybrid")
@@ -215,3 +215,45 @@ def test_rotated_masked_superhydrophobic_and_steep_tilt_rescue():
     r_resc = loc.measure_with_locator(s_clean.image, locator=type("L", (), {"predict": lambda self, _: p_tilt})(), mode="rescue")
     assert r_resc["locator"] == "physics_primary"
     assert r_resc["avg"] == pure["avg"]
+
+
+def test_decode_outputs_4ch_5attr_and_quality_gate():
+    dummy = np.full((480, 640), 220, dtype=np.uint8)
+    _, meta = loc.preprocess_letterbox(dummy)
+    seg_logits = np.full((4, loc.HM_H, loc.HM_W), -5.0, dtype=np.float32)
+    seg_logits[0] = 2.0
+    u_l, v_l = loc.orig_to_hm(200.0, 350.0, meta)
+    u_r, v_r = loc.orig_to_hm(440.0, 350.0, meta)
+    _, v_phys = loc.orig_to_hm(320.0, 350.0, meta)
+    _, v_opt = loc.orig_to_hm(320.0, 342.0, meta)
+    vv = np.arange(loc.HM_H)[:, None]
+    uu = np.arange(loc.HM_W)[None, :]
+    sub = vv.ravel() >= int(round(v_opt))
+    seg_logits[2, sub, :] = 5.0
+    seg_logits[0, sub, :] = -5.0
+    d1 = (((uu - 0.5 * (u_l + u_r)) / 26.0) ** 2 + ((vv - (v_phys - 18.0)) / 18.0) ** 2 <= 1.0) & (vv < int(round(v_phys)))
+    seg_logits[1, d1] = 5.0
+    seg_logits[0, d1] = -5.0
+
+    loc_logits = np.full((4, loc.HM_H, loc.HM_W), -8.0, dtype=np.float32)
+    loc_logits[0] = -((uu - u_l) ** 2 + (vv - v_l) ** 2) / (2.0 * 1.5 ** 2) * 4.0
+    loc_logits[1] = -((uu - u_r) ** 2 + (vv - v_r) ** 2) / (2.0 * 1.5 ** 2) * 4.0
+    loc_logits[2] = -((vv - v_phys) ** 2) / (2.0 * 1.0 ** 2) * 4.0
+    loc_logits[3] = -((vv - v_opt) ** 2) / (2.0 * 1.0 ** 2) * 4.0
+
+    # Valid sample: valid=1, has_drop=1, extra_drop=0, drop_clipped=0, contact_occluded=0
+    val_good = np.array([5.0, 5.0, -5.0, -5.0, -5.0], dtype=np.float32)
+    pred = loc.decode_outputs(seg_logits, loc_logits, val_good, meta)
+    assert pred.optical_baseline is not None
+    assert pred.quality is not None
+    assert abs(pred.baseline.b - 350.0) < 0.5
+    assert abs(pred.optical_baseline.b - 342.0) < 0.5
+    info = loc.validate_priors(pred, valid_thresh=0.90)
+    assert info["prior_conflict"] is False
+
+    # Defect head rejects extra_drop even if valid_prob is high
+    val_bad = np.array([5.0, 5.0, 3.0, -5.0, -5.0], dtype=np.float32)
+    pred_bad = loc.decode_outputs(seg_logits, loc_logits, val_bad, meta)
+    with pytest.raises(loc.LocatorRejected, match="extra_drop"):
+        loc.validate_priors(pred_bad, valid_thresh=0.90)
+

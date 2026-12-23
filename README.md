@@ -49,6 +49,45 @@
 - **准入结论（默认生产路径：No-Go）**：因真实数据净救回覆盖仍为 `0` 帧且 `blind_test_hist_5` 有回退，`drop_locator_fpn1m_v21.onnx` **仍不放入 `DesktopApp/models/`，Studio / Classic 默认路径保持纯物理算法不变**。
 - **Stage 2.2 单一优先假设**：将**光学地平线**与**物理接触面**拆分为两个独立监督的基线预测通道（消除单通道在 `offset=0` 与 `offset>0` 之间的先验均值过冲），晋级考核以真实数据净增救回与历史集不退化为核心，不追求提高 ONNX 使用率。
 
+### Stage 2.2：双基线独立通道、物理救回算子重构与冻结盲测审计
+
+- **审计结论（GPT-6.3 Astra 独立只读审计）**：
+  - **生产默认打包 `rescue`：NO-GO**；**生产启用 `hybrid`：NO-GO（仅保留影子评估）**；**研发分支提交与推送（`feat/drop3d-core-algorithms`）：GO**。
+  - `drop_locator_fpn1m_v22.onnx` 仅作为实验候选产物，**未放入 `DesktopApp/models/`，Studio / Classic 默认路径保持纯物理算法不变**，亦不推送至 `main`。
+- **架构升级、代码资产与训练出处**：
+  - **模型与算子**：`DropLocatorFPN1M` 升级为双基线独立通道（ch2 物理接触面 + ch3 光学地平线）与 5 维双池化（`AvgPool` + `MaxPool`）质量头（`1,012,425` 参数）；重构 `drop3d/locator.py`（主连通域掩膜传播、局部毛细拟合跨度、半高光学地平线、连续侧缘跟踪、独立终端检验 `E_img`、固定圆法向扰动与不确定度传播 QC）；新增无网络对照 `validation/enhanced_physics_p1.py`、开发集消融 `validation/dev_ablation_val19.py` 与仿真真值渲染后审计 `validation/audit_sim_labels.py`。
+  - **本地 B580 训练出处**：在 `xpu:0`（`bf16`，30k / 2.4k / 1k 纯物理仿真分片，零实拍图、零 Colab 配额）完成 14 轮初始训练后因服务重启中断；随后由 Epoch 14 起始权重（`_dev/stage2_2_runs/fpn1m_v22/best.pt`）独立续训 8 轮余弦尾轮（`--init-weights` + `--min-lr-ratio`，`_dev/stage2_2_runs/fpn1m_v22_cont/history.json` **仅独立记录该 8 轮，不单独证明起始检查点的前 14 轮**）。续训第 8 轮取得最佳 `sel_score=1.6946`：`contact_med_px=0.878`、`phys_med_px=0.488`、`phys_signed_bias_px=+0.007`、`opt_med_px=0.230`、`thick_needle_false_reject=0.0167`、`ood_fa_at_090=0.0102`、`pos_rec_at_090=0.9814`、`valid_auroc=0.9978`。
+- **ONNX 部署闸门（PASS，仅代表工程门禁通过，不代表产品门禁通过）**：
+  - `4,054,556 bytes`、`1,012,425` 参数、8 个白名单算子（`Add`/`AveragePool`/`Concat`/`Constant`/`Conv`/`MaxPool`/`Relu`/`Resize`）、100 样本最大 parity 绝对差 `4.48227e-5`（`< 1e-4`）、`edge_ok=true`。
+  - OpenCV 5.1.0 CPU 计时边界：`threads=24` 时 `forward p95 = 1.254 ms`、`pre+fwd+dec p95 = 5.430 ms`；`threads=1` 时 `forward p95 = 5.043 ms`、`pre+fwd+dec p95 = 8.752 ms`（**不得宣称端到端或单线程均低于 `5 ms`**）。
+- **仿真真值渲染后审计（`n=2000`，`audit_sim_before.json` → `audit_sim_after.json`）**：
+  - 渲染后总体失配：`52/2000 (2.60%) → 28/2000 (1.40%)`；`border_touch_not_touching`：`21/78 (26.92%) → 1/81 (1.23%)`；`pos_accidental_border_touch=0`、`pos_label_contradiction=0`、`clipped_not_touching=0`、`needle_block_not_occluding=0`、`multi_drop_single_cc=0`；`stage_dust` 最大差值 `p10: 12.9 → 22.0`、`median: 30.0 → 46.0`。
+  - **残余缺陷显式披露**：`pendant_invisible` 从 **`16/69 (23.19%)` 升至 `26/75 (34.67%)`**，不能宣称仿真标签失配已全面修复。
+- **合成压力集 `test_synth`（独立 `val` 校准阈值，禁止与真实运行阈值混写）**：
+  - `n=400`（`272 valid / 128 OOD`），**`val` 校准阈值 `valid_thresh=0.94`**（严禁与下方真实冻结阈值 `0.90` 混写或替代真实验证）：`contact_med_px = 0.983 px`，`phys_signed_bias_px = -0.018 px`；`rescue` 有效覆盖率 `20.96% → 29.04%`，MAE `15.2324° → 12.0945°`，`rescue_ood_fa_rate = 4.69%`（与纯物理 `4.69%` 相同；神经单路 `neural_ood_fa_rate = 2.34%` 不可当作 `rescue` OOD FA）。
+- **真实集 `oneattension-raw-01` 唯一冻结评估（运行阈值 `valid_thresh=0.90`）**：
+  - **分区披露**：`dev_validation_19`（19 组 / 81 帧）已用于 sim-to-real 开发诊断；`holdout_train_117`（117 组 / 525 帧）与 `blind_test_14`（14 组 / 57 帧）在本次冻结评估前未见；`blind_test_hist_5`（5 组 / 18 帧）属于 `blind_test_14` 子集，**不重复计数**。
+  - **口径区分**：严格区分全量（**150 组 / 663 帧**）与有标注集（**89 组 / 369 帧**），以及**组 MAE**（组内有符号误差先平均再取绝对值）与**新增帧 MAE**（新增单帧绝对误差均值）。不同接受集不得直接宣称同分母精度提升：
+    - **全量 150 组 / 663 帧**：`P0 = 406/663`；`P1 = 423/663`（`+17`：仅 5 帧有标注，MAE **`40.9051°`**、最大 **`87.8235°`**，另 12 帧无标注；不能称 17 帧全为误救，也不代表可靠覆盖提升）；`N1_v20 = 408/663`（`+2`，均在开发集）；`N3_v22 rescue = 410/663`（`+4`：3 帧有标注 MAE `8.2975°`、最大 `17.6888°`，另 1 帧无标注；`lost_pure_frames=0`）。有标注接受集：`geom_cap` 为 **`89/89` 组 / `369/369` 帧**（组 MAE `17.0923°`）；`P0` 为 **`66/89` 组 / `283/369` 帧**（组 MAE `11.5849°`）；`N3 rescue` 为 **`67/89` 组 / `286/369` 帧**（full-accepted 组 MAE `11.4774°`，共同 283 帧 / 66 组均 `11.5849°`、`max_abs_diff_deg=0.0°`）。
+    - **真正未见集（`holdout_train_117` + `blind_test_14` = 131 组 / 582 帧）**：`P0 363 → N3 rescue 365`（净增 **2 帧 / +0.34 pp**，两帧所属组均已有 P0 接受结果，**真正新增覆盖组数为 `0`**；有标注 `249 → 251 / 324` 帧，接受组维持 `59/78`）。
+    - **`holdout_train_117`（未见，117 组 / 525 帧）**：`P0 320 → N3 rescue 322`（`+2` 有标注帧：`fecb156a_f0074` 误差 **`+1.567°`** [`P1` 亦接受、`N1` 未接受]、`dfbfa98e_f0400` 误差 **`-5.636°`** [`P1`/`N1` 均未接受]，新增帧 MAE `3.6018°`、最大绝对误差 `5.6361°`，无标注增量 `0`；full-accepted 组 MAE `12.7952° → 12.5393°`）。
+    - **`blind_test_14`（盲测，14 组 / 57 帧）**：`P0 = P1 = N1 = N3 rescue = 43/57`（新增 **`0` 帧**；有标注 26/31 帧、7/8 组，组 MAE `11.9497°`；`geom_cap` 为 31/31 帧、8/8 组的 `10.1067°`）。
+    - **`blind_test_hist_5`（盲测子集，5 组 / 18 帧）**：`rescue` 共同接受与 full-accepted 均为 **4/5 组、13/18 帧**，组 MAE **`0.6616°`**、bias `-0.4116°`（`max_abs_diff_deg=0.0°`，无退化，第 5 组仍未覆盖；历史 CNN `33.684°` 仅为历史基线参考，非此次同接受集重测）。
+    - **`dev_validation_19`（已披露开发集，19 组 / 81 帧）**：`N3 rescue` 新增 2 帧均在 `e87c33be` 组——有标注 `e87c33be_f0043` 误差 **`-17.6888°`**（开发集 full-accepted 组 MAE 从 `2.2291°` 恶化至 `4.1615°`，劣于 `N1` 的 `2.2462°`），以及唯一新增无标注帧 Tier B `e87c33be_f0229`（**未见集无标注增量为 0 不等于误接受率为 0**）。
+    - **`tier_a_28_groups`（28 组 / 92 帧）**：`P0 = P1 = N1 = N3 rescue = 62/92`（22/28 组，组 MAE `5.2762°`）。
+  - **归因（明确区分集合差、反向丢失与净差）**：
+    - `ProductGain`（`N3 \ P0`）：全量 **`+4`** / 未见集 **`+2`**。
+    - `NeuralGain`（`N3 \ P1`）：全量独有 **`2`**（`dfbfa98e_f0400`、`e87c33be_f0043`）/ 未见集独有 **`1`**（`dfbfa98e_f0400`）；`N3` 相对 `P1` 接受数量净差为 **`-13`**（全量与未见集均 `-13`）。
+    - `TrainingGain`（`N3 \ N1`）：全量独有 **`4`**、反向丢失 `N1` 原有救回 **`2`**（均在开发集），相对 `N1` **净增 `+2`**（不得写成净增 4 帧）；未见集独有 **`2`**、反向丢失 **`0`**，净增 **`+2`**。注：`N1`/`N3` 因 5 维质量头与双基线触发条件差异，并非纯训练消融。
+  - **影子 `N3_v22 hybrid`（研发信号，不得计入 `rescue` 收益）**：共同接受集组 MAE 全量 `11.5849° → 11.0970°`（最大单帧变化 `17.979436°`）、`holdout_train_117` `12.7952° → 12.1907°`（`17.979436°`）、`tier_a_28_groups` `5.2762° → 4.9201°`（`6.499599°`）、`blind_test_14` `11.9497° → 11.9807°`（`0.797191°`）、`blind_test_hist_5` `0.6616° → 0.6860°`（`0.174898°`）。
+  - **诊断拒因分布（全量 663 帧独立诊断，非仅 P0 失败帧）**：`S1_VALIDATE` 由 `N1` 的 `330` 增至 `N3` 的 `403`（含质量/拓扑/接触点门禁，不能单纯归结为阈值过高），`PASS_ONNX` 由 `154` 降至 `121`；`N3` 其余为 `S2_BASELINE=109`、`S3_FLANKS=2`、`S4_FIT_QC=14`、`S5_PERTURB_QC=14`。
+- **哈希出处与源码边界限制**：
+  - `N3_v22` ONNX SHA-256：`b67b8d2c63d8711351450aa2a298b40fa32a59b54b1043c9f3afcfe754cd200d`
+  - `N1_v20` ONNX SHA-256：`500b9ba5b949b3cc75a3d45b9d0cb411ca04257a782de511e011703698f59adf`
+  - 冻结评估源码 SHA-256：`drop3d/locator.py = 1aad8ca58f03fb10388fea1be6b0396d291d421a502c624c380dcb7e09d3df59`、`validation/enhanced_physics_p1.py = 2f631c5f353dfae4e1b15ca65a63f9ca084a02bebfcd53d525a10600015a41aa`、`validation/eval_zero_shot.py = 123cfa1000d667d7cac639e303bb847fde7546f376626b77931c04319ee889f9`（冻结报告本地保存于 `_dev/stage2_2_runs/eval_v22_report.json`，不入库）。
+  - 限制说明：`eval_zero_shot.py` 直接复用 `P0` 成功帧仅在失败时执行 `rescue`（零退化为构造保证；`measure_with_locator()` 默认模式仍为 `hybrid`，若接入产品必须显式传 `mode="rescue"`）；CSV 分区未在脚本内强制校验组间互斥/帧唯一性；`drop3d/locator.py:1299-1300` 的 cusp 接近光学线早退分支待后续单测确认边界。
+- **下一步最高优先级**：优先建立新的独立真实困难样本验收集（含真实标注困难组与 OOD 负例），而非在现有盲测集上继续调阈值；先复核 `e87c33be` 同组误救与无标注接受、拆分 `P0` 失败帧上的 `S1_VALIDATE` 细分拒因，再预先冻结新增覆盖组数、误救上限、尾部误差与回归标准进行独立验证。
+
 ---
 
 ## 以下为队友版 1.1.0 的历史说明
