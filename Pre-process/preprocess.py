@@ -47,7 +47,26 @@ _MODEL_DIR = os.path.normpath(os.path.join(
 
 
 def _model_path(scale: int) -> str:
-    return os.path.join(_MODEL_DIR, f'FSRCNN_x{scale}.pb')
+    """Resolve the FSRCNN model file for ``scale``.
+
+    The bundled models live in ``DesktopApp/models`` so that the desktop app and
+    the pre-process pipeline share one copy.  A local model in
+    ``Pre-process/models`` still wins when one has been dropped there, and when no
+    candidate exists the first one is returned so the caller's ``isfile`` check
+    (and the IBP fallback behind it) behaves exactly as before.
+    """
+    name = f'FSRCNN_x{int(scale)}.pb'
+    app_models = os.path.normpath(os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        'DesktopApp', 'models'))
+    candidates = [
+        os.path.join(_MODEL_DIR, name),
+        os.path.join(app_models, name),
+    ]
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return candidates[0]
 
 
 def sr_available() -> bool:

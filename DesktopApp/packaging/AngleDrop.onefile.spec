@@ -28,7 +28,7 @@ ASSETS = os.path.join(HERE, 'assets')
 # ---- 让 PyInstaller 找到 Step to step 各步骤的模块（目录名带空格/连字符）----
 STEP_DIRS = ['Pre-process', 'Sobel-lemma', 'baseline-lemma',
              'Y-L and other methods', 'UI and output']
-pathex = [APP] + [os.path.join(ROOT, d) for d in STEP_DIRS]
+pathex = [APP, ROOT] + [os.path.join(ROOT, d) for d in STEP_DIRS]
 
 # ---- 随包资源 ----
 datas = [
@@ -48,6 +48,35 @@ hiddenimports = [
     # 科学计算（Y-L 数值积分 / 最小二乘 / 样条）
     'scipy', 'scipy.optimize', 'scipy.integrate', 'scipy.interpolate',
     'scipy.special', 'scipy.linalg', 'scipy.sparse', 'scipy.sparse.linalg',
+    'scipy.stats', 'scipy.ndimage', 'scipy.spatial',
+    # ---- Drop-3D 科学内核（内置扩展 drop3d_models 调用）----
+    'science',
+    'drop3d',
+    'drop3d.younglaplace',
+    'drop3d.tensiometry',
+    'drop3d.fitting',
+    'drop3d.contact_angle',
+    'drop3d.segmentation',
+    'drop3d.surface_energy',
+    'drop3d.uncertainty',
+    'drop3d.validity',
+    'drop3d.conformal',
+    'drop3d.oscillation',
+    'drop3d.dynamics',
+    'drop3d.tracking',
+    'drop3d.hazards',
+    'drop3d.simulator',
+    'drop3d.tools',
+    'drop3d.tools.shape_parameter_scan',
+    'drop3d.workflows',
+    'drop3d.workflows.contours',
+    'drop3d.workflows.fixtures',
+    'drop3d.workflows.inputs',
+    'drop3d.workflows.manifest',
+    'drop3d.workflows.qc',
+    'drop3d.workflows.results',
+    'drop3d.workflows.runners',
+    'drop3d.workflows.stages',
     # Web
     'flask', 'werkzeug', 'jinja2', 'click', 'itsdangerous', 'markupsafe',
     # 原生窗口（失败会自动回退浏览器）
@@ -63,7 +92,7 @@ hiddenimports = [
 # 否则 scipy.interpolate / integrate / optimize 会整体导入失败。
 excludes = [
     # 用不到的科学计算子包（体积大头）
-    'scipy.stats', 'scipy.signal', 'scipy.ndimage', 'scipy.io', 'scipy.cluster',
+    'scipy.signal', 'scipy.io', 'scipy.cluster',
     'scipy.odr', 'scipy.misc', 'scipy.datasets', 'scipy.differentiate',
     'scipy.fftpack',
     # scipy._lib.array_api_compat 会「条件导入」下面这些数组库，

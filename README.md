@@ -6,6 +6,18 @@
 
 新入口支持亮暗液滴自动识别、反光基板上沿定位、逐帧视频、自动或手动基线、灵敏度复测和原始数据导出。点“经典工具”可进入原版多算法界面。0.1° 是研发目标，尚未经过实物精度验收。
 
+## 科学核心与仿真集成（本地分支 `feat/drop3d-core-algorithms`）
+
+在保留 1.3.1 Studio / 经典工作台与原版数值链路的前提下，本分支集成了来自本地 `Drop-3D` 的纯 `numpy + scipy` 科学核心（零 PyTorch/CUDA 运行时依赖）：
+
+- **`drop3d/` 核心包**：Young–Laplace 悬滴表面张力拟合、5 门有效性 QC（Wo / P_s / Bo / runs test / 几何条件；未通过时硬拒测，不发布 γ 与不确定度）、GUM 与 Monte Carlo 不确定度预算、OWRK / Wu / Fowkes / van Oss–Good / Zisman 表面自由能对比及模型间离散范围、保形预测区间、振荡流变相位滞后拟合、动力学采集风险提示与座滴几何 QC。
+- **`/science` 页面与 `/api/science/*` 接口**：由 Studio 顶栏“张力与表面能 ↗”入口访问，完全离线，复用 `studio.css`，覆盖悬滴张力、表面自由能、不确定度与动力学风险检查（另含 conformal / oscillation / contact-qc / sliding API）。
+- **经典工具内置扩展（`extensions/drop3d_models.py`）**：注册 `drop3d_circle`（圆弧拟合，含 `r_apex` 平移）、`drop3d_ellipse`（真几何距离椭圆拟合与 0–180° 显式梯度切线）及 `drop3d_qc_json` 导出。
+- **轻量超分权重（`DesktopApp/models/`）**：随附 `FSRCNN_x3.pb`、`FSRCNN_x4.pb`、`FSRCNN-small_x4.pb`（合计约 93 KB）；`Pre-process/preprocess.py` 会自动查找 `Pre-process/models/` 与 `DesktopApp/models/`，缺权重时保留 IBP 回退。
+- **物理光学仿真器与压测基准**：`drop3d/simulator.py`（支持球冠 / 座滴 Young–Laplace、4× 超采样、反光镜像与双边缘基板、亮暗极性、内部焦散、针头遮挡、OOD 负例与互斥种子数据集导出）及 `validation/sim_benchmark.py`。
+
+> **诚实说明**：合成图像与仿真基准仅用于验证算法链路、边界条件与拒测逻辑，不代表实拍精度。所有物理精度声明须经独立标准样品与实拍数据验收；当前不包含任何未经实拍验证的探索性 ML/DL 权重。
+
 ---
 
 ## 以下为队友版 1.1.0 的历史说明

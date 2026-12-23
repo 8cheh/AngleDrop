@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AngleDrop · 张力与表面能</title>
+<link rel="stylesheet" href="/webui/studio.css">
+<style>
+.badge{display:inline-flex;align-items:center;padding:3px 10px;border-radius:12px;font-size:12px;background:var(--soft);color:#596272;white-space:nowrap;font-weight:500}
+.badge.ok{background:#e6f7ee;color:#11794a}
+.badge.bad{background:#fdeceb;color:#a5261d}
+.badge.warn{background:#fff4e2;color:#8a5200}
+.badge.info{background:#eaf3ff;color:#0b55a3}
+.status{font-size:12px;color:#596272;display:flex;align-items:center;gap:6px;white-space:nowrap}
+.status:before{content:"";display:block;width:7px;height:7px;border-radius:99px;background:#a8afba;flex-shrink:0}
+.status.ok:before{background:#22b370}
+.status.review:before{background:#f6991d}
+.status.bad:before{background:#d0352a}
+.inp{width:118px;padding:6px 9px;background:var(--soft);border-radius:8px;text-align:right;font-size:13px;border:0}
+select.inp{text-align:left;width:auto;max-width:196px}
+.tbl .inp{width:96px}
+.hint{display:block;margin:8px 2px 0;color:var(--dim);font-size:12px;line-height:1.65}
+.sub{font-size:11.5px;color:var(--dim);font-weight:400;margin-top:2px}
+.card{padding:22px 23px}
+.block{width:100%;height:43px;margin-top:8px}
+.btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.btns .white,.btns .blue{height:38px;padding:0 15px;font-size:13.5px}
+.small{height:30px;padding:0 11px;font-size:12px;border-radius:9px;box-shadow:none}
+.tablewrap{overflow-x:auto;margin-top:10px}
+.tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th,.tbl td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--rule);vertical-align:top}
+.tbl th{color:var(--dim);font-weight:550;font-size:12px;white-space:nowrap}
+.tbl td{white-space:nowrap}
+.tbl td.r{text-align:right;font-variant-numeric:tabular-nums}
+.tbl td.wrap{white-space:normal;min-width:110px}
+.tbl tr:last-child td{border-bottom:0}
+.sci-stage{min-height:clamp(240px,30vw,400px);display:grid;place-items:center;background:#0e1622;padding:10px;color:#8fa1b8;font-size:13px;overflow:auto}
+.sci-stage img{display:block;max-width:100%;max-height:clamp(240px,36vw,440px);border-radius:8px}
+.reject{margin-top:12px;padding:12px 14px;background:#fdf0ee;border:1px solid #f4cbc5;color:#8a1f16;border-radius:12px;font-size:13px;line-height:1.65}
+.reject strong{display:block;font-size:13.5px;margin-bottom:3px;color:#8a1f16}
+.reject.warnbox{background:#fff8ea;border-color:#f3ddb0;color:#7d4d00}
+.advisory{margin-top:14px;padding:12px 15px;border-radius:13px;background:#f1f7ff;border:1px solid #cfe2fa;color:#1c4a7e;font-size:13px;line-height:1.7}
+.advisory h4{margin:0 0 6px;font-size:13px;font-weight:600;color:#0b4d96}
+.advisory p{margin:3px 0}
+.advisory .kv{display:flex;justify-content:space-between;gap:12px;padding:2px 0;color:#31536f}
+.spreadbox{margin-top:16px;padding:16px 18px;border-radius:16px;background:#f2f8ff;border:1px solid #d3e6fb}
+.spreadbox>span{display:block;font-size:12.5px;color:var(--dim)}
+.spreadbox strong.big{display:block;font-size:32px;line-height:1.15;letter-spacing:-1.2px;color:var(--blue);font-weight:600;margin:4px 0 6px}
+.spreadbox small{color:var(--dim);font-size:12.5px;line-height:1.6;display:block}
+.spreadbox .facts{margin-top:8px;border-top:1px solid #d9e7f8;padding-top:8px}
+.sfe-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.16fr);gap:20px;align-items:start}
+.uq-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:20px;align-items:start}
+.f2{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:10px 14px;margin:12px 0}
+.f2 label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--dim)}
+.f2 .inp{width:100%}
+.checks{display:flex;flex-wrap:wrap;gap:14px;margin:4px 0 2px;font-size:12.5px;color:#48505c}
+.checks label{display:flex;align-items:center;gap:7px}
+.chk{width:17px;height:17px;accent-color:var(--blue)}
+.resultbox{margin-top:14px;padding-top:8px;border-top:1px solid var(--rule)}
+.resultbox h3{margin:14px 0 2px;font-size:13.5px;color:#3c4654;font-weight:550}
+.resultbox .stat strong{font-size:clamp(30px,3vw,40px);letter-spacing:-1.5px;margin:2px 0 10px}
+.gatesub{margin:14px 0 2px;font-size:12.5px;color:#3c4654;font-weight:550}
+.verdictbar{margin-top:12px;padding:10px 14px;border-radius:12px;background:var(--soft);font-size:13px;color:#3c4654;line-height:1.6}
+.verdictbar.bad{background:#fdf0ee;color:#8a1f16}
+.verdictbar.warn{background:#fff8ea;color:#7d4d00}
+.haz{border:1px solid var(--rule);border-left:4px solid #c9ced6;border-radius:12px;padding:11px 14px;margin-top:10px;background:var(--paper)}
+.haz.blocking{border-left-color:#d0352a;background:#fff8f7}
+.haz.serious{border-left-color:#e08a17;background:#fffaf1}
+.haz.advisory{border-left-color:#0673e7;background:#f4f9ff}
+.haz h4{margin:0;font-size:14px;font-weight:600;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.haz p{margin:5px 0 0;font-size:12.5px;color:#515861;line-height:1.6}
+.haz .facts{margin-top:8px;border-top:1px solid var(--rule);padding-top:6px}
+.haz .facts>div{font-size:12px;padding:2px 0}
+@media(max-width:980px){.sfe-grid{grid-template-columns:1fr}}
+@media(max-width:630px){.seg.mode button{padding:6px 9px;font-size:12px}.card{padding:17px}}
+</style>
+<script src="/webui/science.js" defer></script>
+</head>
+<body>
+<header><nav>
+<div class="brand"><svg width="36" height="38" viewBox="0 0 36 40" aria-hidden="true"><defs><linearGradient id="water" x2=".5" y2="1"><stop stop-color="#64d4ff"/><stop offset=".72" stop-color="#087df5"/><stop offset="1" stop-color="#0054cc"/></linearGradient></defs><path d="M18 1C15 8 3 16 3 25a15 14 0 1 0 30 0C33 16 21 8 18 1Z" fill="url(#water)"/><path d="M8 26a10 10 0 0 0 12 8" stroke="white" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>AngleDrop</div>
+<div class="seg mode" role="tablist" aria-label="科学计算模块">
+<button id="tabIft" class="active" role="tab" aria-selected="true" aria-controls="panelIft" aria-pressed="true">悬滴张力</button>
+<button id="tabSfe" role="tab" aria-selected="false" aria-controls="panelSfe" aria-pressed="false">表面自由能</button>
+<button id="tabUq" role="tab" aria-selected="false" aria-controls="panelUq" aria-pressed="false">不确定度与动力学</button>
+</div>
+<div class="actions"><a href="/">接触角工作台 <span>↗</span></a><a href="/classic" target="_blank" rel="noopener">经典工具 <span>↗</span></a></div>
+</nav></header>
+<main>
+<div class="heading">
+ <div class="filename"><h1 id="pageTitle">张力与表面能</h1><span id="coreTag">Drop-3D 科学核心</span></div>
+ <div class="actions"><span class="badge" id="coreInfo">读取核心信息…</span></div>
+</div>
+
+<section id="panelIft" role="tabpanel" aria-labelledby="tabIft">
+<div class="grid">
+ <div class="left">
+  <article class="viewer">
+   <div class="bar">
+    <div class="actions"><strong>悬滴图像</strong><span class="badge" id="iftSynthTag" hidden>合成示例 · 非实拍</span></div>
+    <div class="actions">
+     <button id="iftUpload" class="white">导入悬滴图像</button>
+     <button id="iftSample" class="white">载入合成悬滴示例</button>
+    </div>
+   </div>
+   <div id="iftStage" class="sci-stage"><span id="iftEmpty">尚未载入悬滴图像</span><img id="iftImage" alt="悬滴图像预览" hidden></div>
+   <div class="bar foot"><span id="iftSize">未载入图像</span><span id="iftTruth"></span></div>
+  </article>
+  <input id="iftFile" type="file" accept="image/*" hidden>
+  <p class="hint">悬滴法：由针尖外径与像素宽度换算比例尺，或直接填写 mm/px。合成示例仅用于验证计算链路，不代表实拍精度。</p>
+ </div>
+ <aside>
+  <article class="results">
+   <div class="line"><h2>界面张力</h2><span id="iftQuality" class="status">等待测量</span></div>
+   <div class="stat"><span>γ (mN/m)</span><strong id="iftGamma">—</strong></div>
+   <div class="lr"><div>GUM / MC 区间<strong id="iftInterval">—</strong></div><div>相对区间半宽<strong id="iftRelative">—</strong></div></div>
+   <small id="iftUncNote" class="hint" hidden></small>
+   <div class="facts">
+    <div>Bond 数 Bo <b id="iftBo">—</b></div>
+    <div>曲率半径 R0 (px) <b id="iftR0">—</b></div>
+    <div>拟合残差 RMS (px) <b id="iftRms">—</b></div>
+    <div>形状参数 P_s <b id="iftPs">—</b></div>
+    <div>顶点 / 点数 <b id="iftApex">—</b></div>
+   </div>
+   <div id="iftReject" class="reject" role="status" hidden></div>
+   <details id="iftGates"><summary>有效性门控与拟合诊断</summary><div id="iftGatesBody"></div></details>
+  </article>
+  <article class="settings">
+   <div class="line"><h2>标定与参数</h2><button id="iftReset">恢复默认</button></div>
+   <div class="line"><label for="densityPreset">Δρ 预设 (20 °C)</label><select id="densityPreset" class="inp"></select></div>
+   <div class="line"><label for="iftDeltaRho">Δρ (kg/m³)</label><input id="iftDeltaRho" class="inp" type="number" step="any" value="998.2"></div>
+   <div class="line"><span>比例尺标定</span><div class="seg compact" role="group" aria-label="标定方式"><button id="calibNeedle" type="button" class="active" aria-pressed="true">针径标定</button><button id="calibDirect" type="button" aria-pressed="false">直接标定</button></div></div>
+   <div id="calibNeedleBox">
+    <div class="line"><label for="needleDia">针外径 (mm)</label><input id="needleDia" class="inp" type="number" step="any" value="1.5"></div>
+    <div class="line"><label for="needlePx">针像素宽 (px)</label><input id="needlePx" class="inp" type="number" step="any" value="60"></div>
+   </div>
+   <div id="calibDirectBox" hidden>
+    <div class="line"><label for="pxSize">比例尺 (mm/px)</label><input id="pxSize" class="inp" type="number" step="any" value="0.025"></div>
+   </div>
+   <div class="line"><label for="iftGravity">重力加速度 g (m/s²)</label><input id="iftGravity" class="inp" type="number" step="any" value="9.80665"></div>
+   <div class="line"><label for="iftUScale">比例尺相对不确定度 (%)</label><input id="iftUScale" class="inp" type="number" step="any" value="1"></div>
+   <div class="line"><label for="iftUDeltaRho">Δρ 不确定度 (kg/m³)</label><input id="iftUDeltaRho" class="inp" type="number" step="any" value="0.5"></div>
+   <button id="iftRun" type="button" class="blue block">测量界面张力</button>
+  </article>
+ </aside>
+</div>
+</section>
+
+<section id="panelSfe" role="tabpanel" aria-labelledby="tabSfe" hidden>
+<div class="sfe-grid">
+ <article class="card">
+  <div class="line"><h2>探针液体与接触角</h2><span class="badge" id="sfeCount">0 行</span></div>
+  <div class="tablewrap">
+   <table class="tbl">
+    <thead><tr><th>探针液体</th><th>文献参数 (mN/m)</th><th>θ (°)</th><th></th></tr></thead>
+    <tbody id="sfeRows"></tbody>
+   </table>
+  </div>
+  <div class="btns">
+   <button id="sfeAdd" type="button" class="white">添加液体</button>
+   <button id="sfeFillExample" type="button" class="white">填入示例角度</button>
+   <button id="sfeRun" type="button" class="blue">计算表面自由能</button>
+  </div>
+  <small class="hint">示例角度（水 75°、二碘甲烷 45°、乙二醇 52°）为示例数值，非实测，请替换为自己测得的接触角。</small>
+ </article>
+ <article class="card">
+  <div class="line"><h2>表面自由能模型</h2><span id="sfeStatus" class="status">等待计算</span></div>
+  <div id="sfeError" class="reject" hidden></div>
+  <div class="tablewrap">
+   <table class="tbl">
+    <thead><tr><th>模型</th><th>γ_total</th><th>γ_disp</th><th>γ_polar</th><th>γ_acid</th><th>γ_base</th><th>RMS (°)</th><th>备注</th></tr></thead>
+    <tbody id="sfeModels"></tbody>
+   </table>
+  </div>
+  <div class="spreadbox" id="sfeSpread" hidden>
+   <span>模型间离散范围</span>
+   <strong class="big" id="sfeSpreadValue">—</strong>
+   <small id="sfeSpreadNote"></small>
+   <div class="facts" id="sfeSpreadFacts"></div>
+  </div>
+  <div class="advisory" id="sfeRecommended" hidden></div>
+ </article>
+</div>
+</section>
+
+<section id="panelUq" role="tabpanel" aria-labelledby="tabUq" hidden>
+<div class="uq-grid">
+ <article class="card">
+  <div class="line"><h2>GUM / Monte Carlo 不确定度预算</h2><span id="uqStatus" class="status">等待计算</span></div>
+  <div class="f2">
+   <label>Δρ (kg/m³) <input id="uqDeltaRho" class="inp" type="number" step="any" value="998.2"></label>
+   <label>半径 (px) <input id="uqRadiusPx" class="inp" type="number" step="any" value="130"></label>
+   <label>比例尺 (mm/px) <input id="uqPxSize" class="inp" type="number" step="any" value="0.00714"></label>
+   <label>Bond 数 Bo <input id="uqBond" class="inp" type="number" step="any" value="0.35"></label>
+   <label>包含因子 k <input id="uqK" class="inp" type="number" step="any" value="2"></label>
+   <label>g (m/s²) <input id="uqGravity" class="inp" type="number" step="any" value="9.80665"></label>
+   <label>u(Δρ) (%) <input id="uqUDeltaRhoPct" class="inp" type="number" step="any" value="0.05"></label>
+   <label>u(半径) (%) <input id="uqURadiusPct" class="inp" type="number" step="any" value="0.5"></label>
+   <label>u(比例尺) (%) <input id="uqUPxPct" class="inp" type="number" step="any" value="1"></label>
+   <label>u(Bo) (%) <input id="uqUBondPct" class="inp" type="number" step="any" value="1"></label>
+   <label>u(g) (%) <input id="uqUGravityPct" class="inp" type="number" step="any" value="0.01"></label>
+   <label>MC 样本数 <input id="uqNSamples" class="inp" type="number" step="1" min="100" value="20000"></label>
+  </div>
+  <div class="checks"><label><input id="uqMc" type="checkbox" class="chk" checked> 启用 Monte Carlo 对照</label></div>
+  <button id="uqRun" type="button" class="blue block">计算不确定度</button>
+  <div id="uqError" class="reject" hidden></div>
+  <div class="resultbox" id="uqResult" hidden>
+   <div class="stat"><span>γ ± U (mN/m)</span><strong id="uqGumValue">—</strong></div>
+   <div class="facts">
+    <div>相对扩展不确定度 <b id="uqGumRel">—</b></div>
+    <div>包含因子 k <b id="uqGumK">—</b></div>
+    <div>合成标准不确定度 u_c <b id="uqGumStd">—</b></div>
+   </div>
+   <h3>方差贡献</h3>
+   <div class="tablewrap"><table class="tbl"><thead><tr><th>来源</th><th>贡献明细</th></tr></thead><tbody id="uqContrib"></tbody></table></div>
+   <h3>Monte Carlo 对照</h3>
+   <div class="facts" id="uqMcFacts"></div>
+   <div id="uqWarn" class="reject warnbox" hidden></div>
+  </div>
+ </article>
+ <article class="card">
+  <div class="line"><h2>动力学采集与蒸发风险检查</h2><span id="hzStatus" class="status">等待检查</span></div>
+  <div class="f2">
+   <label>场景 <select id="hzScenario" class="inp">
+    <option value="oscillating" selected>oscillating（振荡液滴流变）</option>
+    <option value="sliding">sliding（倾斜滑移 / 滚动）</option>
+    <option value="contact_line_dynamics">contact_line_dynamics（接触线钉扎）</option>
+    <option value="impact">impact（液滴撞击）</option>
+   </select></label>
+   <label>帧率 fps <input id="hzFps" class="inp" type="number" step="any" value="50"></label>
+   <label>激励频率 (Hz) <input id="hzFrequency" class="inp" type="number" step="any" value="1"></label>
+   <label>每周期帧数 <input id="hzFramesPerCycle" class="inp" type="number" step="any" value="50"></label>
+   <label>像素尺寸 (µm/px) <input id="hzUmPerPx" class="inp" type="number" step="any" value="10"></label>
+   <label>温度 (°C) <input id="hzTemp" class="inp" type="number" step="any" value="22"></label>
+   <label>相对湿度 (%) <input id="hzRh" class="inp" type="number" step="any" value="45"></label>
+   <label>采集时长 (s) <input id="hzDuration" class="inp" type="number" step="any" value="60"></label>
+   <label>液滴体积 (µL) <input id="hzVolume" class="inp" type="number" step="any" value="5"></label>
+   <label>倾斜速率 (°/s) <input id="hzTilt" class="inp" type="number" step="any" value="0"></label>
+  </div>
+  <div class="checks">
+   <label><input id="hzContactLine" type="checkbox" class="chk"> 接触线已分辨</label>
+   <label><input id="hzRefilled" type="checkbox" class="chk"> 已重新注液</label>
+   <label><input id="hzAxisym" type="checkbox" class="chk" checked> 使用轴对称拟合</label>
+  </div>
+  <button id="hzRun" type="button" class="blue block">检查风险</button>
+  <div id="hzError" class="reject" hidden></div>
+  <div id="hzVerdict" class="verdictbar" hidden></div>
+  <div id="hzList"></div>
+ </article>
+</div>
+</section>
+
+<footer><span>AngleDrop 1.3.1 · Drop-3D 科学核心 · 本机离线计算</span><span>合成示例仅验证链路，实拍精度需独立标准样品验收。</span></footer>
+</main>
+<div id="toast" hidden role="alert"></div>
+</body></html>

@@ -23,7 +23,7 @@ ASSETS = os.path.join(HERE, 'assets')
 
 STEP_DIRS = ['Pre-process', 'Sobel-lemma', 'baseline-lemma',
              'Y-L and other methods', 'UI and output']
-pathex = [APP] + [os.path.join(ROOT, d) for d in STEP_DIRS]
+pathex = [APP, ROOT] + [os.path.join(ROOT, d) for d in STEP_DIRS]
 
 datas = [
     (os.path.join(APP, 'webui'), 'webui'),
@@ -40,6 +40,35 @@ hiddenimports = [
     'plugin_host',
     'scipy', 'scipy.optimize', 'scipy.integrate', 'scipy.interpolate',
     'scipy.special', 'scipy.linalg', 'scipy.sparse', 'scipy.sparse.linalg',
+    'scipy.stats', 'scipy.ndimage', 'scipy.spatial',
+    # ---- Drop-3D 科学内核（内置扩展 drop3d_models 调用）----
+    'science',
+    'drop3d',
+    'drop3d.younglaplace',
+    'drop3d.tensiometry',
+    'drop3d.fitting',
+    'drop3d.contact_angle',
+    'drop3d.segmentation',
+    'drop3d.surface_energy',
+    'drop3d.uncertainty',
+    'drop3d.validity',
+    'drop3d.conformal',
+    'drop3d.oscillation',
+    'drop3d.dynamics',
+    'drop3d.tracking',
+    'drop3d.hazards',
+    'drop3d.simulator',
+    'drop3d.tools',
+    'drop3d.tools.shape_parameter_scan',
+    'drop3d.workflows',
+    'drop3d.workflows.contours',
+    'drop3d.workflows.fixtures',
+    'drop3d.workflows.inputs',
+    'drop3d.workflows.manifest',
+    'drop3d.workflows.qc',
+    'drop3d.workflows.results',
+    'drop3d.workflows.runners',
+    'drop3d.workflows.stages',
     'flask', 'werkzeug', 'jinja2', 'click', 'itsdangerous', 'markupsafe',
     'webview', 'clr_loader', 'pythonnet',
 ]
@@ -47,7 +76,7 @@ hiddenimports = [
 # 详见 AngleDrop.onefile.spec 里的说明：
 # scipy.fft / scipy.spatial / unittest 不能排除。
 excludes = [
-    'scipy.stats', 'scipy.signal', 'scipy.ndimage', 'scipy.io', 'scipy.cluster',
+    'scipy.signal', 'scipy.io', 'scipy.cluster',
     'scipy.odr', 'scipy.misc', 'scipy.datasets', 'scipy.differentiate',
     'scipy.fftpack',
     'torch', 'torchvision', 'torchaudio', 'functorch', 'jax', 'jaxlib', 'cupy',

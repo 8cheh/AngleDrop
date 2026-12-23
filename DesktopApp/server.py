@@ -52,6 +52,10 @@ for _name in ('Pre-process', 'Sobel-lemma', 'baseline-lemma',
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.insert(0, _p)
 
+# BASE_DIR itself carries the drop3d package and the DesktopApp modules.
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 import pipeline as P          # noqa: E402  Step to step/UI and output/pipeline.py
 import preprocess as pp       # noqa: E402  Step to step/Pre-process/preprocess.py
 import plugin_host as EXT     # noqa: E402  软件扩展（插件）机制
@@ -248,6 +252,8 @@ def create_app() -> Flask:
     app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024 * 1024
     from studio import lab
     app.register_blueprint(lab)
+    from science import science_bp
+    app.register_blueprint(science_bp)
     try:                      # Flask >= 2.3
         app.json.ensure_ascii = False
         app.json.sort_keys = False
