@@ -245,4 +245,36 @@ cd DesktopApp\packaging && build.bat
 
 ---
 
+## 七、实验研究进展（分支 `feat/drop3d-core-algorithms`，非默认生产路径）
+
+> **默认生产部署：NO-GO。** `DesktopApp/models/` 未放入任何定位器 `.onnx` 权重，Studio/Classic 默认测量路径保持不变。
+
+### Stage 2.3 Phase 1（`v22 + 7366604`）—— 研发分支 GO / 生产 NO-GO
+- **基线组合**：冻结权重 `_dev/stage2_2_runs/drop_locator_fpn1m_v22.onnx`（SHA-256 `b67b8d2c63d8...`）+ 强化算子 `drop3d/locator.py`（Git LF SHA-256 `2e22e0a4547b...`），统一 `valid_thresh=0.90`、`rescue_policy="low_quality"`。
+- **合成基准**（`seed_offset=0`，`_dev/stage2_3_runs/eval_stage2_3_phase1_final_frozen.json`）：
+  - **B1 Regular (`n=1000`)**：`P0 85.4% → Rescue 97.3%`（与 P0 共测 `854/854` 最大偏差 `0.0°`；`neural_mae = 0.5336°`）。
+  - **B2 Harsh Realistic (`n=1000`)**：`P0 60.9% (safe5=46.9%) → Rescue 86.6% (safe5=72.5%)`（新增救回 `257` 帧，`MAE=0.7834°`，`P95=1.88°`，`P99=3.21°`，`>10°: 0`）。
+  - **B2 Extreme Stress (`n=1000`)**：`P0 18.7% (safe5=4.5%) → Rescue 28.4% (safe5=13.8%)`（新增救回 `97` 帧，`MAE=1.5317°`，`max=6.80°`，`>10°: 0`）。
+  - **B3 OOD (`n=3000`)**：神经误接受 **`0 / 3000`**（最终 Rescue 误接受 `201 / 3000` 均继承自 P0）。
+- **真实历史诊断回放**（`oneattension-raw-01`，**显式标注为 `historical_diagnostic_replay`，非独立盲测**）：`hist_5` MAE `0.6616°`（与 P0 偏差 `0.0°`），全量新增救回 `0` 帧，`bad_dev = 0/29`。
+
+### Stage 2.3 Phase 2 / 2b（`v23` / `v23b`）—— 正式 NO-GO（已归档）
+- 代码与单测已完整归档至本地实验分支 **`exp/stage2_3-phase2-2b`**（提交 `9e423d8`），未合入 `feat/drop3d-core-algorithms`（实测 `ch3` 光学列掩码在保留的 `v22` 基线上使 DEV19 PASS `7→6`、10k OOD 神经误接受 `4→5`，不单独移植）。
+- 依据 GPT-6.3 Astra 预注册的 14 项 AND 硬门槛评测（冻结 `phase2_eval` 采样器，5 项图像指纹逐位一致），`v23b` 结果为 **`5 PASS / 9 FAIL`**，正式判定 **NO-GO** 并停损；`--real-split all` / `blind_test_14` **未执行、保持封存**。
+  - **PASS（5/14）**：P0 不变性（`3405/3405, diff=0.0`）、B3 OOD 12k（`0/12000`）、Visible Pendant 1k（`1/1000, added_fa=0`）、DEV19 安全（`bad=0/29, 2e55241c=0/3, resc_gt10=0`）、ONNX 门禁（`4.05 MB, fwd p95=1.35 ms, e2e p95=6.06 ms`）。
+  - **FAIL（9/14）**：B1 `s0 / 4-seed`（`95.8% / 95.9%, n_pass=785`）、Harsh `s0 / 4-seed`（`84.1% / 83.9%, s5=70.0% / 69.5%, p95=2.75°, gt10=1`：`neural_cusp` `seed=34135524 +11.753°`）、Extreme 4-seed `s5`（`10.98% < 11.0%`）、Mod-sim OOD 10k（`2/10000, pend=1/1250`）、DEV19 P0_OK（`S1=7, S2=30, PASS=6, MAE=3.812°`）、DEV19 `ret10`（`exempt=9/10, PASS=2/10`）、零偏移几何校准（`B1_r=+0.633 px, Harsh=+0.736 px`）。
+- **本地 `_dev/` 冻结证据 SHA-256 清单**（`.gitignore` 忽略 `_dev/`，模型与 JSON 保留于本机）：
+  - `v22.onnx`: `b67b8d2c63d8711351450aa2a298b40fa32a59b54b1043c9f3afcfe754cd200d`
+  - `v23.onnx`: `ad3afc0399a389d1c13b7c8a0d4f898ef0a10288d447712efd884a48627fed36`
+  - `v23b.onnx`: `1460961a6bf604697a0ad8bb207b546bede77277fc37c556d02483df31960c2f`
+  - `eval_stage2_3_phase1_final_frozen.json`: `1089001e79d2e05ac487126526cf6f48354f0d3911bc8025ae2f973cb14e1a23`
+  - `eval_stage2_3_phase2_v23_s0_val.json`: `66d5a4590e3c93094eb03bbc1747e7d036fd9fd7c403390603db01bdf6ca4343`
+  - `eval_stage2_3_phase2_v23_maskonly_s0_val.json`: `8c30f0117449ac66078ae79fabe9309528febae67c3627a30b017d38888de06a`
+  - `eval_stage2_3_phase2_supplement.json`: `2fc0e73c159ceffa5ade39509ea41013a8df9c6b9b6e5fd04e01269a17e45167`
+  - `eval_stage2_3_phase2b_locked_4seed.json`: `9b51de737129eb7b5ee6bd6fb98adb534c64067c51f338ba4adfe87cf719773e`
+  - `eval_stage2_3_phase2b_supplement.json`: `944783d75be50b89ceba202821135ebbddebed9befffa836e39f562f16517bc9`
+- **Stage 3 后续方向**：停止纯合成重训，转向（1）按视频/设备/批次严格隔离的真实几何标注训练集（标注物理基线、光学基线、左右接触点及不可判定区；封存 `blind_test_14`）；（2）保留轻量 FPN 粗定位并增加原图分辨率局部几何精修；（3）针对 `neural_cusp` 高风险分支（Harsh 4-seed 中仅占 `23/994 = 2.31%`，却贡献 Top-10 误差中的 `7/10 = 70%`）建立独立可靠性校验与拒绝机制。
+
+---
+
 **最新版源码 = 本仓库** · 历史版本 = [AngleDrop_Old](https://github.com/8cheh/AngleDrop_Old) · 3D 重建实验 = [Drop-3D](https://github.com/8cheh/Drop-3D)
