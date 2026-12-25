@@ -1,0 +1,249 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 64px;
+    background-color: #ffffff;
+    color: #1d1d1f;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    max-width: 100%;
+    overflow-x: clip;
+    color-scheme: light;
+    transition: background-color 0.35s ease, color 0.35s ease;
+  }
+
+  html.dark {
+    background-color: #000000;
+    color: #f5f5f7;
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: #f5f5f7;
+    color: #1d1d1f;
+    font-variant-numeric: tabular-nums;
+    max-width: 100%;
+    overflow-x: clip;
+    transition: background-color 0.35s ease, color 0.35s ease;
+  }
+
+  html.dark body {
+    background-color: #09090b;
+    color: #f5f5f7;
+  }
+
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.18);
+    border-radius: 999px;
+  }
+  html.dark ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 0, 0, 0.32);
+  }
+  html.dark ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.34);
+  }
+}
+
+/* 双主题 Apple 级雕塑感大字渐变 */
+.apple-headline-gradient {
+  background: linear-gradient(180deg, #111113 0%, #27272a 65%, #52525b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  padding-top: 0.08em;
+  padding-bottom: 0.18em;
+  margin-top: -0.08em;
+  margin-bottom: -0.18em;
+}
+html.dark .apple-headline-gradient {
+  background: linear-gradient(180deg, #ffffff 0%, #f4f4f5 52%, #a1a1aa 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.platinum-accent-gradient {
+  background: linear-gradient(135deg, #0071e3 0%, #0f766e 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  padding-top: 0.08em;
+  padding-bottom: 0.18em;
+  margin-top: -0.08em;
+  margin-bottom: -0.18em;
+}
+html.dark .platinum-accent-gradient {
+  background: linear-gradient(135deg, #ffffff 0%, #d4d4d8 48%, #71717a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* 外科手术级极简微光网格 */
+.optical-grid-theme {
+  background-image:
+    linear-gradient(to right, rgba(0, 0, 0, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.035) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+html.dark .optical-grid-theme {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.032) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 双主题 Bento 鼠标径向追光卡片 */
+.bento-card {
+  position: relative;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.075);
+  box-shadow: 0 6px 26px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.03);
+  overflow: hidden;
+  transition: border-color 0.28s ease, box-shadow 0.28s ease, background-color 0.35s ease;
+}
+html.dark .bento-card {
+  background: linear-gradient(180deg, rgba(24, 24, 28, 0.86) 0%, rgba(14, 14, 17, 0.96) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+}
+
+.bento-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.35s ease;
+  background: radial-gradient(
+    440px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(0, 113, 227, 0.075),
+    rgba(20, 184, 166, 0.03) 42%,
+    transparent 74%
+  );
+}
+html.dark .bento-card::before {
+  background: radial-gradient(
+    460px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(255, 255, 255, 0.11),
+    rgba(180, 210, 255, 0.035) 36%,
+    rgba(255, 220, 195, 0.025) 56%,
+    transparent 74%
+  );
+}
+
+.bento-card:hover {
+  border-color: rgba(0, 113, 227, 0.26);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.065), 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+html.dark .bento-card:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.10) inset, 0 18px 46px rgba(0, 0, 0, 0.55);
+}
+.bento-card:hover::before {
+  opacity: 1;
+}
+
+/* 双主题精密滑块 */
+.lab-slider,
+.lab-slider-dark,
+.lab-slider-theme {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.14);
+  outline: none;
+  cursor: pointer;
+}
+html.dark .lab-slider,
+html.dark .lab-slider-dark,
+html.dark .lab-slider-theme {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.lab-slider::-webkit-slider-thumb,
+.lab-slider-dark::-webkit-slider-thumb,
+.lab-slider-theme::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #1d1d1f;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.14s ease;
+}
+html.dark .lab-slider::-webkit-slider-thumb,
+html.dark .lab-slider-dark::-webkit-slider-thumb,
+html.dark .lab-slider-theme::-webkit-slider-thumb {
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  box-shadow: 0 2px 10px rgba(255, 255, 255, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.15);
+}
+
+.lab-slider::-webkit-slider-thumb:hover,
+.lab-slider-dark::-webkit-slider-thumb:hover,
+.lab-slider-theme::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+}
+
+.lab-slider::-moz-range-thumb,
+.lab-slider-dark::-moz-range-thumb,
+.lab-slider-theme::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #1d1d1f;
+  border: 2px solid #ffffff;
+}
+html.dark .lab-slider::-moz-range-thumb,
+html.dark .lab-slider-dark::-moz-range-thumb,
+html.dark .lab-slider-theme::-moz-range-thumb {
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+}
+
+/* 无限滚动物理公式微标流 */
+@keyframes marqueeScroll {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.marquee-track {
+  display: flex;
+  width: max-content;
+  animation: marqueeScroll 36s linear infinite;
+}
+.marquee-track:hover {
+  animation-play-state: paused;
+}
+
+@keyframes subtlePulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.36; }
+}
+
+.status-pulse {
+  animation: subtlePulse 2.2s ease-in-out infinite;
+}
